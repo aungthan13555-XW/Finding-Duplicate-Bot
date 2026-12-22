@@ -1,0 +1,27 @@
+X-WALLET FINDING DUPLICATE BOT
+
+1. Create a NEW Telegram bot with BotFather. Do not reuse the SaveForward bot token.
+2. In BotFather, disable Group Privacy for this new bot, or ensure it can receive all relevant group messages.
+3. Add the new bot to every Finding Place group. Give it permission to read messages and, only if you want admin-approved deletion, delete messages.
+4. Deploy this project as a NEW Railway service. Do not replace or edit the existing SaveForward service.
+5. Add a Railway Volume mounted at /data.
+6. Set environment variables:
+   BOT_TOKEN = new bot token
+   GROUP_IDS = comma-separated group chat IDs, e.g. -1001111111111,-1002222222222
+   ADMIN_IDS = comma-separated admin Telegram numeric user IDs
+   DATA_DIR = /data
+   IMPORT_SECRET = a long random secret (at least 16 characters)
+   PORT = 3000 (Railway normally supplies PORT automatically)
+7. Set the Railway public domain and deploy with npm start.
+8. Open the Railway public domain in a browser. Enter IMPORT_SECRET and upload the Telegram Desktop HTML ZIP. The upload endpoint accepts files up to 1 GB.
+9. Keep the Railway service running until import completes. The bot sends an import summary to admins.
+10. In Telegram, send /status to the bot privately to view indexed message and pending review counts.
+
+IMPORTANT
+- This build parses Telegram Desktop HTML exports (messages*.html) and hashes photo files with a 64-bit difference hash.
+- Similarity threshold is Hamming distance <= 8, and the first two hash digits are used as a candidate bucket. This is a practical heuristic, not a guarantee that every crop/re-encode will be detected.
+- Phone and username matching are based on extracted values; text matching requires the same normalized text of at least 30 characters.
+- Imported historical messages cannot be deleted by the bot. Only new live messages can be deleted, and only after an admin presses Confirm & Delete and the bot has Telegram delete permission.
+- The importer indexes all messages in the uploaded Telegram export under the exported group title. Upload one group export per group. The HTML export does not expose a stable Telegram group ID in the page header.
+- Test in a private test group first. This code has passed Node.js syntax validation, but live Telegram/Railway behavior and your specific export should be validated after deployment.
+- Do not upload the 508 MB history ZIP to Telegram chat; use the Railway web upload page to avoid Telegram Bot API download-size limits.

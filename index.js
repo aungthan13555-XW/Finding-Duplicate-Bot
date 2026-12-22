@@ -1,8 +1,12 @@
 const { Telegraf, Markup } = require('telegraf');
+const express = require('express');
+const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const AdmZip = require('adm-zip');
+const unzipper = require('unzipper');
+const cheerio = require('cheerio');
+const sharp = require('sharp');
 const Database = require('better-sqlite3');
 
 const TOKEN = process.env.BOT_TOKEN;
@@ -11,14 +15,20 @@ const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').map(x => x.tr
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const DB_PATH = path.join(DATA_DIR, 'finding-duplicate.sqlite');
 const TIMEZONE = 'Asia/Yangon';
+const PORT = Number(process.env.PORT || 3000);
+const IMPORT_SECRET = process.env.IMPORT_SECRET || '';
 
 if (!TOKEN) throw new Error('BOT_TOKEN is required');
-if (!GROUP_IDS.size) throw new Error('GROUP_IDS is required (comma-separated chat IDs)');
+if (!GROUP_IDS.size) throw new Error('GROUP_IDS is required (comma-separated Telegram chat IDs)');
 if (!ADMIN_IDS.size) throw new Error('ADMIN_IDS is required (comma-separated Telegram user IDs)');
+if (!IMPORT_SECRET || IMPORT_SECRET.length < 16) throw new Error('Set IMPORT_SECRET to a random string of at least 16 characters');
 fs.mkdirSync(DATA_DIR, { recursive: true });
+const IMPORT_DIR = path.join(DATA_DIR, 'imports');
+fs.mkdirSync(IMPORT_DIR, { recursive: true });
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
+db.pragma('synchronous = NORMAL');
 db.exec(`
 CREATE TABLE IF NOT EXISTS messages (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,24 +54,21 @@ CREATE TABLE IF NOT EXISTS imports (
  imported_at INTEGER NOT NULL
 );
 `);
-
 const bot = new Telegraf(TOKEN);
+
 const insertMessage = db.prepare(`INSERT OR IGNORE INTO messages
 (chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,source,imported_at)
 VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@source,@imported_at)`);
-const findCandidates = db.prepare(`SELECT * FROM messages WHERE
-(phone_keys <> '[]' AND phone_keys = @phone_keys) OR
-(username_keys <> '[]' AND username_keys = @username_keys) OR
-(text_key <> '' AND text_key = @text_key) OR
-(image_key <> '' AND image_key = @image_key)
-ORDER BY message_date ASC LIMIT 20`);
 const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 (first_message_id,duplicate_message_id,match_types,created_at) VALUES (?,?,?,?)`);
 
 function escapeHtml(s='') {
  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-function normalizeText(s='') { return String(s).normalize('NFKC').toLowerCase().replace(/https?:\/\/\S+/g,' ').replace(/[^\p{L}\p{N}@+]/gu,' ').replace(/\s+/g,' ').trim(); }
+function normalizeText(s='') {
+ return String(s).normalize('NFKC').toLowerCase().replace(/https?:\/\/\S+/g,' ')
+  .replace(/[^\p{L}\p{N}@+]/gu,' ').replace(/\s+/g,' ').trim();
+}
 function extractPhones(s='') {
  const matches = String(s).match(/(?:\+?\d[\d\s().-]{6,}\d)/g) || [];
  return [...new Set(matches.map(v => v.replace(/\D/g,'')).filter(v => v.length >= 8 && v.length <= 15))].sort();
@@ -70,27 +77,46 @@ function extractUsernames(s='') {
  const found = String(s).match(/@[A-Za-z0-9_]{4,32}/g) || [];
  return [...new Set(found.map(v => v.slice(1).toLowerCase()))].sort();
 }
-function hashText(s='') { const n=normalizeText(s); return n.length >= 30 ? crypto.createHash('sha256').update(n).digest('hex') : ''; }
+function hashText(s='') {
+ const n=normalizeText(s);
+ return n.length >= 30 ? crypto.createHash('sha256').update(n).digest('hex') : '';
+}
 function makeRecord({chatId,chatTitle,messageId,userId,userName,date,text,imageKey='',source='live'}) {
  return {
-  chat_id:String(chatId), chat_title:chatTitle||'', message_id:String(messageId||''), user_id:String(userId||''),
-  user_name:userName||'Unknown', message_date:Number(date)||Math.floor(Date.now()/1000), text:text||'',
+  chat_id:String(chatId), chat_title:chatTitle||'', message_id:String(messageId||''),
+  user_id:String(userId||''), user_name:userName||'Unknown',
+  message_date:Number(date)||Math.floor(Date.now()/1000), text:text||'',
   phone_keys:JSON.stringify(extractPhones(text)), username_keys:JSON.stringify(extractUsernames(text)),
-  text_key:hashText(text), image_key:imageKey, source, imported_at:Math.floor(Date.now()/1000)
+  text_key:hashText(text), image_key:imageKey||'', source, imported_at:Math.floor(Date.now()/1000)
  };
+}
+function overlapJson(a,b) {
+ try { const aa=JSON.parse(a||'[]'), bb=new Set(JSON.parse(b||'[]')); return aa.some(x=>bb.has(x)); }
+ catch { return false; }
 }
 function matchTypes(a,b) {
  const out=[];
- if (a.phone_keys!=='[]' && a.phone_keys===b.phone_keys) out.push('Phone');
- if (a.username_keys!=='[]' && a.username_keys===b.username_keys) out.push('Username');
+ if (overlapJson(a.phone_keys,b.phone_keys)) out.push('Phone');
+ if (overlapJson(a.username_keys,b.username_keys)) out.push('Username');
  if (a.text_key && a.text_key===b.text_key) out.push('Text');
- if (a.image_key && a.image_key===b.image_key) out.push('Image');
+ if (a.image_key && b.image_key && imageDistance(a.image_key,b.image_key)<=8) out.push('Image');
  return out;
+}
+function imageDistance(a,b) {
+ if (!/^[0-9a-f]{16}$/i.test(a)||!/^[0-9a-f]{16}$/i.test(b)) return 999;
+ let x=BigInt('0x'+a)^BigInt('0x'+b), n=0;
+ while(x){ n++; x &= x-1n; }
+ return n;
+}
+async function imageHash(buffer) {
+ const {data,info}=await sharp(buffer).resize(9,8,{fit:'fill'}).greyscale().raw().toBuffer({resolveWithObject:true});
+ let bits=0n, bit=0n;
+ for(let y=0;y<8;y++) for(let x=0;x<8;x++,bit++) if(data[y*info.width+x]>data[y*info.width+x+1]) bits|=(1n<<bit);
+ return bits.toString(16).padStart(16,'0');
 }
 function messageLink(row) {
  const id=String(row.chat_id);
- if (id.startsWith('-100')) return `https://t.me/c/${id.slice(4)}/${row.message_id}`;
- return '';
+ return id.startsWith('-100') ? `https://t.me/c/${id.slice(4)}/${row.message_id}` : '';
 }
 function fmtDate(ts) {
  return new Intl.DateTimeFormat('en-CA',{timeZone:TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ts*1000));
@@ -100,13 +126,14 @@ function createReview(first, dup, types) {
  if (!result.changes) return;
  const reviewId=Number(result.lastInsertRowid);
  const firstLink=messageLink(first), dupLink=messageLink(dup);
+ const phones=[...new Set([...JSON.parse(first.phone_keys||'[]'),...JSON.parse(dup.phone_keys||'[]')])];
  const body =
 `⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️
 
 <b>Match Type:</b> ${escapeHtml(types.join(' + '))}
 
 <b>Customer Information:</b>
-${first.phone_keys!=='[]' ? `📞 Phone: <code>${escapeHtml(JSON.parse(first.phone_keys).join(', '))}</code>` : '📞 Phone: Not found'}
+📞 Phone: <code>${escapeHtml(phones.join(', ')||'Not found')}</code>
 
 <b>First Submission:</b>
 👤 ${escapeHtml(first.user_name)}
@@ -130,108 +157,163 @@ No message will be deleted unless an administrator confirms and chooses deletion
  ]);
  for (const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,body,{parse_mode:'HTML',...keyboard}).catch(e=>console.error('Admin notification failed',e.message));
 }
+function findCandidates(record) {
+ const clauses=[], args=[];
+ for(const v of JSON.parse(record.phone_keys||'[]')) { clauses.push('phone_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
+ for(const v of JSON.parse(record.username_keys||'[]')) { clauses.push('username_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
+ if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
+ if(record.image_key) {
+  // The first two hexadecimal digits provide a fast candidate bucket; exact perceptual distance is checked below.
+  clauses.push('image_key LIKE ?'); args.push(record.image_key.slice(0,2)+'%');
+ }
+ if(!clauses.length) return [];
+ return db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' LIMIT 500').all(...args)
+  .filter(r => overlapJson(r.phone_keys,record.phone_keys) ||
+   overlapJson(r.username_keys,record.username_keys) ||
+   (record.text_key && r.text_key===record.text_key) ||
+   (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8));
+}
 function saveAndCompare(record) {
  const res=insertMessage.run(record);
- if (!res.changes) return;
+ if (!res.changes) return 0;
  const current=db.prepare('SELECT * FROM messages WHERE id=?').get(Number(res.lastInsertRowid));
- const candidates=findCandidates.all(record);
- for (const candidate of candidates) {
+ let created=0;
+ for (const candidate of findCandidates(record)) {
   if (candidate.id===current.id) continue;
   const types=matchTypes(candidate,current);
-  if (types.length) createReview(candidate,current,types);
+  if (types.length) { createReview(candidate,current,types); created++; }
  }
+ return created;
 }
 
 bot.on('message', async (ctx,next)=>{
  const chatId=String(ctx.chat.id);
  if (!GROUP_IDS.has(chatId)) return next();
- const m=ctx.message;
- const text=m.text || m.caption || '';
+ const m=ctx.message, text=m.text || m.caption || '';
  let imageKey='';
- if (m.photo && m.photo.length) {
-  // Telegram file_unique_id detects the same Telegram media object, not visually similar re-uploads.
-  imageKey=m.photo[m.photo.length-1].file_unique_id || '';
+ if (m.photo?.length) {
+  try {
+   const file=await ctx.telegram.getFileLink(m.photo[m.photo.length-1].file_id);
+   const r=await fetch(file.href);
+   if(r.ok) imageKey=await imageHash(Buffer.from(await r.arrayBuffer()));
+  } catch(e) { console.error('Live image hash failed:',e.message); }
  }
  const from=m.from||{};
- const rec=makeRecord({chatId,chatTitle:ctx.chat.title,messageId:m.message_id,userId:from.id,userName:[from.first_name,from.last_name].filter(Boolean).join(' ')||from.username||'Unknown',date:m.date,text,imageKey});
+ const rec=makeRecord({chatId,chatTitle:ctx.chat.title,messageId:m.message_id,userId:from.id,
+  userName:[from.first_name,from.last_name].filter(Boolean).join(' ')||from.username||'Unknown',
+  date:m.date,text,imageKey});
  try { saveAndCompare(rec); } catch(e) { console.error('Message indexing error:',e); }
  return next();
 });
 
-function flattenExport(json, fallbackTitle='Imported Telegram Chat') {
- const out=[];
- const chats = json.chats?.list || (Array.isArray(json.chats) ? json.chats : null);
- const sources = chats || [json];
- for (const chat of sources) {
-  const messages=chat.messages || [];
-  for (const m of messages) {
-   if (m.type && m.type!=='message') continue;
-   let text='';
-   if (typeof m.text==='string') text=m.text;
-   else if (Array.isArray(m.text)) text=m.text.map(x=>typeof x==='string'?x:(x.text||'')).join('');
-   out.push({
-    chatId:chat.id || json.id || chat.name || fallbackTitle,
-    chatTitle:chat.name || json.name || fallbackTitle,
-    messageId:m.id, userId:String(m.from_id||'').replace(/^user/,''),
-    userName:m.from||'Unknown',
-    date:m.date_unixtime ? Number(m.date_unixtime) : Math.floor(new Date(m.date||Date.now()).getTime()/1000),
-    text, mediaName:typeof m.photo==='string'?m.photo:(typeof m.file==='string'?m.file:'')
-   });
-  }
- }
- return out;
+// Telegram Desktop HTML export parser
+function htmlText($, node) {
+ const el=$(node).find('.text').first();
+ return el.length ? el.text().replace(/\u00a0/g,' ').trim() : '';
 }
-function collectJsonFiles(dir) {
- let files=[];
- for (const ent of fs.readdirSync(dir,{withFileTypes:true})) {
-  const p=path.join(dir,ent.name);
-  if(ent.isDirectory()) files=files.concat(collectJsonFiles(p));
-  else if(ent.isFile() && ent.name.toLowerCase().endsWith('.json')) files.push(p);
- }
- return files;
-}
-bot.on('document', async ctx=>{
- if (ctx.chat.type!=='private' || !ADMIN_IDS.has(String(ctx.from.id))) return;
- const doc=ctx.message.document;
- if (!doc.file_name?.toLowerCase().endsWith('.zip')) return ctx.reply('Please upload a Telegram Desktop export ZIP file.');
- await ctx.reply('📦 ZIP received. Importing JSON message history. This may take a while for large exports.');
- const temp=path.join(DATA_DIR,`import-${Date.now()}`);
- fs.mkdirSync(temp,{recursive:true});
+async function importHtmlExport(zipPath, filename, progress) {
+ const work=path.join(IMPORT_DIR,'work-'+Date.now());
+ fs.mkdirSync(work,{recursive:true});
  try {
-  const link=await ctx.telegram.getFileLink(doc.file_id);
-  const response=await fetch(link.href);
-  if(!response.ok) throw new Error('Telegram download failed');
-  const buffer=Buffer.from(await response.arrayBuffer());
-  const zipPath=path.join(temp,'export.zip');
-  fs.writeFileSync(zipPath,buffer);
-  const zip=new AdmZip(zipPath);
-  zip.extractAllTo(path.join(temp,'unzipped'),true);
-  const jsonFiles=collectJsonFiles(path.join(temp,'unzipped'));
-  let imported=0, duplicates=0;
-  for(const jf of jsonFiles) {
-   let parsed;
-   try { parsed=JSON.parse(fs.readFileSync(jf,'utf8')); } catch { continue; }
-   const rows=flattenExport(parsed, path.basename(jf, '.json'));
-   for(const row of rows) {
-    const text=row.text || '';
-    const rec=makeRecord({chatId:row.chatId,chatTitle:row.chatTitle,messageId:row.messageId,userId:row.userId,userName:row.userName,date:row.date,text,imageKey:'' ,source:'history'});
-    const before=db.prepare('SELECT id FROM messages WHERE chat_id=? AND message_id=? AND source=?').get(rec.chat_id,rec.message_id,'history');
-    if(before) continue;
-    const beforeCount=db.prepare('SELECT count(*) n FROM reviews').get().n;
-    saveAndCompare(rec); imported++;
-    if(db.prepare('SELECT count(*) n FROM reviews').get().n>beforeCount) duplicates++;
+  await fs.createReadStream(zipPath).pipe(unzipper.Extract({path:work})).promise();
+  const htmlFiles=[];
+  const walk=d=>{ for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name); if(e.isDirectory())walk(p); else if(/^messages\d*\.html$/i.test(e.name))htmlFiles.push(p);} };
+  walk(work);
+  htmlFiles.sort((a,b)=>{
+   const n=p=>{const m=path.basename(p).match(/^messages(\d*)\.html$/i);return m[1]?Number(m[1]):1;};
+   return n(a)-n(b);
+  });
+  if(!htmlFiles.length) throw new Error('No messages*.html found. Please export Telegram Desktop in HTML format.');
+  let imported=0, duplicateCount=0, pages=0, mediaHashed=0, skipped=0;
+  const imageCache=new Map();
+  const imagePathFor=(relative,htmlPath)=>{
+   const clean=String(relative||'').split(/[?#]/)[0].replace(/\\/g,'/');
+   if(!clean || clean.startsWith('/') || clean.includes('..')) return null;
+   let p=path.resolve(path.dirname(htmlPath),clean);
+   return p.startsWith(path.resolve(work)+path.sep) && fs.existsSync(p) ? p : null;
+  };
+  for(const file of htmlFiles) {
+   const raw=fs.readFileSync(file,'utf8');
+   const $=cheerio.load(raw);
+   const title=$('.page_header .text.bold').first().text().trim() || path.basename(work);
+   let previousSender='Unknown';
+   const messages=$('.history .message.default');
+   for(let i=0;i<messages.length;i++) {
+    const node=messages[i], el=$(node);
+    const id=(el.attr('id')||'').replace(/^message-/,'');
+    const dateTitle=el.find('.date[title]').first().attr('title')||'';
+    const dm=dateTitle.match(/(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})/);
+    const ts=dm ? Math.floor(Date.parse(dm[1].replace(/^(\d{2})\.(\d{2})\.(\d{4})/,'$2/$1/$3')+' UTC')/1000) : 0;
+    const sender=el.find('.from_name').first().text().trim();
+    if(sender) previousSender=sender;
+    const text=htmlText($,node);
+    const photoLinks=[];
+    el.find('.photo_wrap').each((_,a)=>photoLinks.push($(a).attr('href')));
+    // Include file/image links as a possible image source, but ignore audio/video.
+    if(!photoLinks.length) el.find('a.media').each((_,a)=>{
+      const href=$(a).attr('href')||'';
+      if(/\.(jpe?g|png|webp)$/i.test(href)) photoLinks.push(href);
+    });
+    let keys=[];
+    for(const rel of photoLinks) {
+     const abs=imagePathFor(rel,file);
+     if(!abs) continue;
+     if(!imageCache.has(abs)) {
+      try { imageCache.set(abs,await imageHash(fs.readFileSync(abs))); mediaHashed++; }
+      catch { imageCache.set(abs,''); }
+     }
+     const h=imageCache.get(abs); if(h) keys.push(h);
+    }
+    const uniqueKeys=[...new Set(keys)];
+    // Each message with multiple images gets one row per image to preserve all image matches.
+    const chatKey='html:'+title;
+    const base=makeRecord({chatId:chatKey,chatTitle:title,messageId:id,userId:'',userName:previousSender,date:ts,
+      text,imageKey:uniqueKeys[0]||'',source:'history'});
+    const created=saveAndCompare(base); imported++; duplicateCount+=created;
+    for(let k=1;k<uniqueKeys.length;k++) {
+     const extra={...base,message_id:`${id}:img${k}`,image_key:uniqueKeys[k]};
+     duplicateCount+=saveAndCompare(extra);
+    }
+    if(!text && !uniqueKeys.length) skipped++;
    }
+   pages++;
+   if(progress && pages%2===0) await progress(`Processed ${pages}/${htmlFiles.length} HTML pages; ${imported} messages indexed.`);
   }
   db.prepare('INSERT INTO imports(chat_id,filename,imported_count,duplicate_count,imported_at) VALUES (?,?,?,?,?)')
-    .run('',doc.file_name,imported,duplicates,Math.floor(Date.now()/1000));
-  await ctx.reply(`✅ Import completed\n\n📥 Imported messages: ${imported}\n⚠️ Duplicate matches created: ${duplicates}\n\nNote: JSON text and metadata were indexed. Media similarity analysis requires media-file processing; this import build does not yet compare image pixels.`);
- } catch(e) {
-  console.error('History import failed:',e);
-  await ctx.reply('❌ Import failed: '+e.message);
+   .run('html-export',filename,imported,duplicateCount,Math.floor(Date.now()/1000));
+  return {imported,duplicateCount,pages,mediaHashed,skipped};
  } finally {
-  fs.rmSync(temp,{recursive:true,force:true});
+  fs.rmSync(work,{recursive:true,force:true});
  }
+}
+
+// Upload page: large files bypass Telegram Bot API's file-download size limit.
+const app=express();
+const upload=multer({dest:IMPORT_DIR,limits:{fileSize:1024*1024*1024}});
+app.get('/',(req,res)=>res.type('html').send(`<!doctype html><meta charset="utf-8"><title>Finding Duplicate Import</title>
+<style>body{font:16px Arial;max-width:620px;margin:50px auto;padding:20px;background:#111;color:#eee}input,button{padding:12px;margin:10px 0;width:100%;box-sizing:border-box}button{background:#d5ad55;border:0;font-weight:bold;cursor:pointer}</style>
+<h2>X-WALLET Finding Duplicate Bot</h2><p>Upload the Telegram Desktop HTML export ZIP (up to 1 GB).</p>
+<form method="post" action="/import" enctype="multipart/form-data">
+<label>Import Secret</label><input name="secret" type="password" required>
+<label>Telegram export ZIP</label><input name="archive" type="file" accept=".zip,application/zip" required>
+<button type="submit">Upload and Import History</button></form>`));
+app.post('/import',upload.single('archive'),async(req,res)=>{
+ if(!req.body || req.body.secret!==IMPORT_SECRET){ if(req.file)fs.rmSync(req.file.path,{force:true}); return res.status(403).send('Invalid import secret'); }
+ if(!req.file) return res.status(400).send('ZIP file required');
+ res.type('html').send('<meta charset="utf-8"><h2>Import started</h2><p>Processing is running. Check the Telegram bot with /status after it finishes. Do not restart the Railway service during import.</p>');
+ setImmediate(async()=>{
+  try {
+   const result=await importHtmlExport(req.file.path,req.file.originalname);
+   console.log('History import completed:',result);
+   for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,
+    `✅ HTML history import completed\n\nPages: ${result.pages}\nMessages indexed: ${result.imported}\nImage files hashed: ${result.mediaHashed}\nDuplicate matches generated: ${result.duplicateCount}\nEmpty messages skipped: ${result.skipped}`).catch(()=>{});
+  } catch(e) {
+   console.error('History import failed:',e);
+   for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,'❌ History import failed: '+e.message).catch(()=>{});
+  } finally { if(req.file)fs.rmSync(req.file.path,{force:true}); }
+ });
 });
+app.listen(PORT,()=>console.log('Import web server listening on',PORT));
 
 bot.action(/^review:(dup|no|del):(\d+)$/,async ctx=>{
  if(ctx.chat.type!=='private'||!ADMIN_IDS.has(String(ctx.from.id))) return ctx.answerCbQuery('Not authorized',{show_alert:true});
@@ -244,9 +326,8 @@ bot.action(/^review:(dup|no|del):(\d+)$/,async ctx=>{
  if(action==='del') {
   const row=db.prepare('SELECT * FROM messages WHERE id=?').get(review.duplicate_message_id);
   if(!row) return ctx.answerCbQuery('Duplicate message record missing',{show_alert:true});
-  if(!row.chat_id || !row.message_id || row.source!=='live') {
+  if(!row.chat_id || !row.message_id || row.source!=='live' || !/^\d+$/.test(row.message_id))
    return ctx.answerCbQuery('Only live group messages can be deleted; imported history cannot be deleted by the bot.',{show_alert:true});
-  }
   try {
    await ctx.telegram.deleteMessage(row.chat_id,Number(row.message_id));
    db.prepare("UPDATE reviews SET status='confirmed_deleted',reviewed_by=?,reviewed_at=? WHERE id=?").run(String(ctx.from.id),Math.floor(Date.now()/1000),id);
@@ -256,8 +337,7 @@ bot.action(/^review:(dup|no|del):(\d+)$/,async ctx=>{
  await ctx.editMessageReplyMarkup({inline_keyboard:[]}).catch(()=>{});
  await ctx.reply(action==='no'?'❌ Marked as not duplicate.':action==='del'?'🗑 Duplicate message deleted.':'✅ Duplicate confirmed.');
 });
-
-bot.command('start',ctx=>ctx.reply('Finding Duplicate Bot is online.\n\nAdmin: upload a Telegram Desktop export ZIP here to import history.\nConfigured groups: '+GROUP_IDS.size));
+bot.command('start',ctx=>ctx.reply('Finding Duplicate Bot is online.\n\nFor history ZIP import, open the Railway public domain in a browser and use the import page. Use /status to check indexing.'));
 bot.command('status',ctx=>{
  if(ctx.chat.type!=='private'||!ADMIN_IDS.has(String(ctx.from.id))) return;
  const n=db.prepare('SELECT count(*) n FROM messages').get().n;
