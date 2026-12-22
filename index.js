@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS messages (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id TEXT NOT NULL, chat_title TEXT, message_id TEXT, user_id TEXT, user_name TEXT,
  message_date INTEGER, text TEXT, phone_keys TEXT, username_keys TEXT, text_key TEXT,
- image_key TEXT, message_ids TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER,
+ image_key TEXT, message_ids TEXT DEFAULT '[]', nickname_keys TEXT DEFAULT '[]', whatsapp_keys TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER,
  UNIQUE(chat_id, message_id, source)
 );
 CREATE INDEX IF NOT EXISTS idx_phone ON messages(phone_keys);
@@ -60,12 +60,16 @@ CREATE TABLE IF NOT EXISTS imports (
 `);
 try { db.exec("ALTER TABLE messages ADD COLUMN message_ids TEXT DEFAULT '[]'"); }
 catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
+for (const [column, definition] of [['nickname_keys',"TEXT DEFAULT '[]'"],['whatsapp_keys',"TEXT DEFAULT '[]'"]]) {
+ try { db.exec(`ALTER TABLE messages ADD COLUMN ${column} ${definition}`); }
+ catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
+}
 const bot = new Telegraf(TOKEN);
 let BOT_USER_ID = '';
 
 const insertMessage = db.prepare(`INSERT OR IGNORE INTO messages
-(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,message_ids,source,imported_at)
-VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@message_ids,@source,@imported_at)`);
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,message_ids,nickname_keys,whatsapp_keys,source,imported_at)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@message_ids,@nickname_keys,@whatsapp_keys,@source,@imported_at)`);
 const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 (first_message_id,duplicate_message_id,match_types,created_at) VALUES (?,?,?,?)`);
 
@@ -79,6 +83,30 @@ function normalizeText(s='') {
 function extractPhones(s='') {
  const matches = String(s).match(/(?:\+?\d[\d\s().-]{6,}\d)/g) || [];
  return [...new Set(matches.map(v => v.replace(/\D/g,'')).filter(v => v.length >= 8 && v.length <= 15))].sort();
+}
+
+function extractWhatsAppPhones(s='') {
+ const text=String(s||'');
+ const out=[];
+ const labels=/(?:whats\s*app(?:\s*(?:number|no\.?))?|wa\s*(?:number|no\.?)|whatsapp|whatsapp\s*[:：])/ig;
+ let m;
+ while((m=labels.exec(text))) {
+  const tail=text.slice(m.index+m[0].length,Math.min(text.length,m.index+m[0].length+100));
+  const nums=tail.match(/(?:\+?\d[\d\s().-]{6,}\d)/g)||[];
+  for(const n of nums) { const d=n.replace(/\D/g,''); if(d.length>=8&&d.length<=15) out.push(d); }
+ }
+ return [...new Set(out)].sort();
+}
+function extractNicknames(s='') {
+ const text=String(s||'');
+ const out=[];
+ const re=/(?:nickname|nick\s*name|customer'?s?\s*name|client'?s?\s*name|customer\s*nickname|name|昵称|暱稱|客户昵称|客户姓名|姓名)\s*[:：= -]\s*([^\n,，;；|]{2,60})/ig;
+ let m;
+ while((m=re.exec(text))) {
+  const v=m[1].trim().replace(/^[@#]/,'').toLowerCase();
+  if(v && !/^not\s*(found|available)$/i.test(v)) out.push(v);
+ }
+ return [...new Set(out)].sort();
 }
 function extractUsernames(s='') {
  const found = String(s).match(/@[A-Za-z0-9_]{4,32}/g) || [];
@@ -95,7 +123,8 @@ function makeRecord({chatId,chatTitle,messageId,messageIds=[],userId,userName,da
   message_ids:JSON.stringify(messageIds.length?messageIds:[messageId].filter(Boolean).map(String)),
   user_id:String(userId||''), user_name:userName||'Unknown',
   message_date:Number(date)||Math.floor(Date.now()/1000), text:text||'',
-  phone_keys:JSON.stringify(extractPhones(text)), username_keys:JSON.stringify(extractUsernames(text)),
+  phone_keys:JSON.stringify(extractPhones(text)), whatsapp_keys:JSON.stringify(extractWhatsAppPhones(text)),
+  nickname_keys:JSON.stringify(extractNicknames(text)), username_keys:JSON.stringify(extractUsernames(text)),
   text_key:hashText(text), image_key:JSON.stringify(keys), source, imported_at:Math.floor(Date.now()/1000)
  };
 }
@@ -114,6 +143,8 @@ function overlapJson(a,b) {
 function matchTypes(a,b) {
  const out=[];
  if (overlapJson(a.phone_keys,b.phone_keys)) out.push('Phone');
+ if (overlapJson(a.whatsapp_keys,b.whatsapp_keys)) out.push('WhatsApp');
+ if (overlapJson(a.nickname_keys,b.nickname_keys)) out.push('Nickname');
  if (overlapJson(a.username_keys,b.username_keys)) out.push('Username');
  if (a.text_key && a.text_key===b.text_key) out.push('Text');
  if (imagesMatch(a.image_key,b.image_key)) out.push('Image');
@@ -144,6 +175,8 @@ function createReview(first, dup, types) {
  const reviewId=Number(result.lastInsertRowid);
  const firstLink=messageLink(first), dupLink=messageLink(dup);
  const phones=[...new Set([...JSON.parse(first.phone_keys||'[]'),...JSON.parse(dup.phone_keys||'[]')])];
+ const nicknames=[...new Set([...JSON.parse(first.nickname_keys||'[]'),...JSON.parse(dup.nickname_keys||'[]')])];
+ const usernames=[...new Set([...JSON.parse(first.username_keys||'[]'),...JSON.parse(dup.username_keys||'[]')])];
  const body =
 `⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️
 
@@ -151,6 +184,9 @@ function createReview(first, dup, types) {
 
 <b>Customer Information:</b>
 📞 Phone: <code>${escapeHtml(phones.join(', ')||'Not found')}</code>
+🟢 WhatsApp: <code>${escapeHtml([...new Set([...JSON.parse(first.whatsapp_keys||'[]'),...JSON.parse(dup.whatsapp_keys||'[]')])].join(', ')||'Not found')}</code>
+👤 Nickname: <code>${escapeHtml(nicknames.join(', ')||'Not found')}</code>
+🔗 Username: <code>${escapeHtml(usernames.join(', ')||'Not found')}</code>
 
 <b>First Submission:</b>
 👤 ${escapeHtml(first.user_name)}
@@ -182,6 +218,8 @@ function findCandidates(record) {
  const clauses=[], args=[];
  for(const v of JSON.parse(record.phone_keys||'[]')) { clauses.push('phone_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  for(const v of JSON.parse(record.username_keys||'[]')) { clauses.push('username_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
+ for(const v of JSON.parse(record.nickname_keys||'[]')) { clauses.push('nickname_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
+ for(const v of JSON.parse(record.whatsapp_keys||'[]')) { clauses.push('whatsapp_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
  const adminPlaceholders=[...ADMIN_IDS].map(()=>'?').join(',');
  const eligibility = ADMIN_IDS.size
@@ -200,6 +238,8 @@ function findCandidates(record) {
  return candidates.filter(r => {
   if (ADMIN_IDS.has(String(r.user_id||''))) return false;
   return overlapJson(r.phone_keys,record.phone_keys) ||
+   overlapJson(r.whatsapp_keys,record.whatsapp_keys) ||
+   overlapJson(r.nickname_keys,record.nickname_keys) ||
    overlapJson(r.username_keys,record.username_keys) ||
    (record.text_key && r.text_key===record.text_key) ||
    imagesMatch(r.image_key,record.image_key);
@@ -271,6 +311,21 @@ bot.on('message', async (ctx,next)=>{
  }
  return next();
 });
+
+
+function reconcileLiveAgainstHistory() {
+ let created=0;
+ const liveRows=db.prepare("SELECT * FROM messages WHERE source='live' ORDER BY message_date ASC").all();
+ for(const live of liveRows) {
+  if(ADMIN_IDS.has(String(live.user_id||''))) continue;
+  const matches=findCandidates(live).filter(r=>r.id!==live.id && r.source==='history');
+  if(!matches.length) continue;
+  matches.sort((a,b)=>(a.message_date||0)-(b.message_date||0));
+  const types=[...new Set(matches.flatMap(r=>matchTypes(r,live)))];
+  if(types.length) { createReview(matches[0],live,types); created++; }
+ }
+ return created;
+}
 
 // Telegram Desktop JSON export parser. JSON is required for reliable sender-ID filtering.
 function jsonMessageText(value) {
@@ -346,9 +401,10 @@ async function importHtmlExport(zipPath, filename) {
    }
    filesProcessed++;
   }
+  const historyMatches=reconcileLiveAgainstHistory();
   db.prepare('INSERT INTO imports(chat_id,filename,imported_count,duplicate_count,imported_at) VALUES (?,?,?,?,?)')
-   .run('html-export',filename,imported,0,Math.floor(Date.now()/1000));
-  return {imported,duplicateCount:0,skipped,adminSkipped,missingSenderId:imported, pages:filesProcessed,mediaHashed,format:'HTML'};
+   .run('html-export',filename,imported,historyMatches,Math.floor(Date.now()/1000));
+  return {imported,duplicateCount:historyMatches,historyMatches,skipped,adminSkipped,missingSenderId:imported,pages:filesProcessed,mediaHashed,format:'HTML'};
  } finally { fs.rmSync(work,{recursive:true,force:true}); }
 }
 
@@ -409,9 +465,21 @@ async function importJsonExport(zipPath, filename) {
    }
    filesProcessed++;
   }
+  // After history sync, re-check every existing live employee submission against the full history.
+  // This is the missing step that makes old records detectable even if they were submitted before import.
+  let historyMatches=0;
+  const liveRows=db.prepare("SELECT * FROM messages WHERE source='live' AND (user_id IS NULL OR user_id='' OR user_id NOT IN ("+
+    [...ADMIN_IDS].map(()=>'?').join(',')+")) ORDER BY message_date ASC").all(...ADMIN_IDS);
+  for (const live of liveRows) {
+   const matches=findCandidates(live).filter(r=>r.id!==live.id && r.source==='history');
+   if (!matches.length) continue;
+   matches.sort((a,b)=>(a.message_date||0)-(b.message_date||0));
+   const types=[...new Set(matches.flatMap(r=>matchTypes(r,live)))];
+   if(types.length) { createReview(matches[0],live,types); historyMatches++; }
+  }
   db.prepare('INSERT INTO imports(chat_id,filename,imported_count,duplicate_count,imported_at) VALUES (?,?,?,?,?)')
-   .run('json-export',filename,imported,duplicateCount,Math.floor(Date.now()/1000));
-  return {imported,duplicateCount,pages:filesProcessed,mediaHashed,skipped,adminSkipped,missingSenderId};
+   .run('history-export',filename,imported,duplicateCount+historyMatches,Math.floor(Date.now()/1000));
+  return {format:'History',imported,duplicateCount:duplicateCount+historyMatches,historyMatches,pages:filesProcessed,mediaHashed,skipped,adminSkipped,missingSenderId};
  } finally { fs.rmSync(work,{recursive:true,force:true}); }
 }
 

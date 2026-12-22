@@ -46,3 +46,19 @@ Duplicate alert behavior:
 - A Telegram media album (media_group_id) is grouped into one submission and can generate at most one alert.
 
 GROUP_IDS configuration: one ID means that group is both monitored and receives duplicate alerts. If you supply multiple IDs, the final ID is the notification group and all preceding IDs are monitored groups.
+
+
+IDENTITY MATCHING:
+- Historical and new employee submissions are indexed for phone, WhatsApp phone, customer nickname, and Telegram @username.
+- A matching value in any one of these fields can trigger a duplicate alert for a new employee submission.
+- WhatsApp numbers are normalized to digits, as are phone numbers.
+- Nickname extraction uses labelled fields such as Nickname:, Customer Name:, 昵称:, 客户昵称:, and 姓名:.
+- Existing SQLite databases are migrated by adding the new identity columns automatically; do not delete the Railway Volume.
+- Re-upload the historical Telegram export ZIP after deploying this version to rebuild the full history index. Import is silent; only later live employee submissions alert.
+
+
+HISTORY RECONCILIATION:
+- After every successful history import, the bot also checks all previously saved live employee submissions against the imported history and sends duplicate alerts for matches.
+- This includes submissions that arrived before the history ZIP was uploaded.
+- Match fields: phone, WhatsApp number, labelled customer nickname/name, and Telegram @username.
+- History-to-history pairs do not generate alerts; the historical archive is used as the reference index.
