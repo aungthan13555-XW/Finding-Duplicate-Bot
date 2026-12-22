@@ -184,8 +184,9 @@ function findCandidates(record) {
  for(const v of JSON.parse(record.username_keys||'[]')) { clauses.push('username_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
  const adminPlaceholders=[...ADMIN_IDS].map(()=>'?').join(',');
- const eligibility = ` AND NOT (source='history' AND (user_id IS NULL OR user_id=''))` +
-  (ADMIN_IDS.size ? ` AND user_id NOT IN (${adminPlaceholders})` : '');
+ const eligibility = ADMIN_IDS.size
+  ? ` AND (user_id IS NULL OR user_id='' OR user_id NOT IN (${adminPlaceholders}))`
+  : '';
  let candidates=clauses.length
   ? db.prepare('SELECT * FROM messages WHERE ('+clauses.join(' OR ')+')'+eligibility+' LIMIT 500').all(...args,...ADMIN_IDS)
   : [];
@@ -198,7 +199,6 @@ function findCandidates(record) {
  }
  return candidates.filter(r => {
   if (ADMIN_IDS.has(String(r.user_id||''))) return false;
-  if (r.source==='history' && !r.user_id) return false;
   return overlapJson(r.phone_keys,record.phone_keys) ||
    overlapJson(r.username_keys,record.username_keys) ||
    (record.text_key && r.text_key===record.text_key) ||
@@ -207,7 +207,6 @@ function findCandidates(record) {
 }
 function saveAndCompare(record) {
  if (ADMIN_IDS.has(String(record.user_id||''))) return 0;
- if (record.source==='history' && !record.user_id) return 0;
  const res=insertMessage.run(record);
  if (!res.changes) return 0;
  const current=db.prepare('SELECT * FROM messages WHERE id=?').get(Number(res.lastInsertRowid));
@@ -287,13 +286,79 @@ function extractUserId(value) {
  const m=raw.match(/^(?:user)?(\d+)$/i);
  return m ? m[1] : '';
 }
+
+async function importHtmlExport(zipPath, filename) {
+ const work=path.join(IMPORT_DIR,'html-work-'+Date.now());
+ fs.mkdirSync(work,{recursive:true});
+ try {
+  await fs.createReadStream(zipPath).pipe(unzipper.Extract({path:work})).promise();
+  const htmlFiles=[];
+  const walk=d=>{ for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name); if(e.isDirectory())walk(p); else if(/\.html$/i.test(e.name) && /^messages(?:\d+)?\.html$/i.test(path.basename(e.name))) htmlFiles.push(p);} };
+  walk(work);
+  if(!htmlFiles.length) throw new Error('No Telegram Desktop messages.html files found in ZIP.');
+  db.transaction(()=>{
+   db.exec(`DELETE FROM reviews WHERE first_message_id IN (SELECT id FROM messages WHERE source='history')
+     OR duplicate_message_id IN (SELECT id FROM messages WHERE source='history')`);
+   db.prepare("DELETE FROM messages WHERE source='history'").run();
+  })();
+  let imported=0, skipped=0, adminSkipped=0, filesProcessed=0, mediaHashed=0;
+  const imageCache=new Map();
+  for(const file of htmlFiles.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}))) {
+   const html=fs.readFileSync(file,'utf8');
+   const $=cheerio.load(html);
+   const chatTitle=$('.page_header .text').first().text().trim() || $('.page_header').first().text().trim() || 'Telegram HTML export';
+   let lastSender='Unknown';
+   for (const el of $('.message.default').toArray()) {
+    const node=$(el);
+    const id=String(node.attr('id')||'').replace(/^message-?/,'');
+    const sender=node.find('.from_name').first().text().trim();
+    if(sender) lastSender=sender;
+    const dateTitle=node.find('.date.details').attr('title') || node.find('.pull_right.date').attr('title') || '';
+    const ts=Date.parse(dateTitle.replace(' UTC','Z'))/1000 || 0;
+    const text=node.find('.text').map((i,e)=>$(e).text()).get().join('\n').trim();
+    const photoLinks=node.find('a.photo_wrap').map((i,e)=>$(e).attr('href')).get();
+    const fileLinks=node.find('a.media_wrap, a.file_wrap').map((i,e)=>$(e).attr('href')).get();
+    const mediaLinks=[...photoLinks,...fileLinks];
+    const keys=[];
+    for(const relative of mediaLinks) {
+     const clean=String(relative||'').split(/[?#]/)[0].replace(/\\/g,'/');
+     if(!clean || path.isAbsolute(clean) || clean.split('/').includes('..')) continue;
+     const abs=path.resolve(path.dirname(file),clean);
+     if(!abs.startsWith(path.resolve(work)+path.sep) || !fs.existsSync(abs)) continue;
+     if(!imageCache.has(abs)) {
+      try { imageCache.set(abs,await imageHash(fs.readFileSync(abs))); mediaHashed++; }
+      catch { imageCache.set(abs,''); }
+     }
+     if(imageCache.get(abs)) keys.push(imageCache.get(abs));
+    }
+    if(!text && !keys.length) { skipped++; continue; }
+    // Telegram HTML exports generally omit numeric sender IDs. Keep these rows searchable.
+    // When an export does contain a tg://user?id=... link, use it to exclude known admins.
+    const senderHref=node.find('.from_name a[href*="user?id="]').attr('href') || '';
+    const idMatch=senderHref.match(/user\?id=(\d+)/i);
+    const userId=idMatch ? idMatch[1] : '';
+    if(userId && (ADMIN_IDS.has(userId) || userId===BOT_USER_ID)) { adminSkipped++; continue; }
+    const rec=makeRecord({chatId:[...MONITOR_GROUP_IDS][0]||'html-export',chatTitle,
+      messageId:id||`${path.basename(file)}-${imported}`,userId,userName:lastSender,
+      date:ts||Math.floor(Date.now()/1000),text,imageKeys:keys,source:'history'});
+    insertMessage.run(rec);
+    imported++;
+   }
+   filesProcessed++;
+  }
+  db.prepare('INSERT INTO imports(chat_id,filename,imported_count,duplicate_count,imported_at) VALUES (?,?,?,?,?)')
+   .run('html-export',filename,imported,0,Math.floor(Date.now()/1000));
+  return {imported,duplicateCount:0,skipped,adminSkipped,missingSenderId:imported, pages:filesProcessed,mediaHashed,format:'HTML'};
+ } finally { fs.rmSync(work,{recursive:true,force:true}); }
+}
+
 async function importJsonExport(zipPath, filename) {
  const work=path.join(IMPORT_DIR,'work-'+Date.now());
  fs.mkdirSync(work,{recursive:true});
  try {
   await fs.createReadStream(zipPath).pipe(unzipper.Extract({path:work})).promise();
   const jsonFiles=[];
-  const walk=d=>{ for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name); if(e.isDirectory())walk(p); else if(/\\.json$/i.test(e.name))jsonFiles.push(p);} };
+  const walk=d=>{ for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name); if(e.isDirectory())walk(p); else if(/\.json$/i.test(e.name))jsonFiles.push(p);} };
   walk(work);
   const exports=[];
   for(const file of jsonFiles) {
@@ -301,11 +366,6 @@ async function importJsonExport(zipPath, filename) {
    if(obj && Array.isArray(obj.messages)) exports.push({file,obj});
   }
   if(!exports.length) throw new Error('No Telegram Desktop JSON export found. Please export using JSON format, not HTML.');
-  const hasEligibleSender=exports.some(({obj})=>obj.messages.some(m=>{
-   const id=extractUserId(m && (m.from_id ?? m.fromId ?? m.from_user_id ?? m.sender_id ?? ''));
-   return m && m.type==='message' && id && !ADMIN_IDS.has(id) && id!==BOT_USER_ID;
-  }));
-  if(!hasEligibleSender) throw new Error('The JSON export contains no messages from eligible employee user IDs. Existing history was not changed.');
   // Replace old imported history only; preserve live employee submissions.
   db.transaction(()=>{
    db.exec(`DELETE FROM reviews WHERE first_message_id IN (SELECT id FROM messages WHERE source='history')
@@ -326,8 +386,8 @@ async function importJsonExport(zipPath, filename) {
    for(const m of obj.messages) {
     if(!m || m.type!=='message') { skipped++; continue; }
     const userId=extractUserId(m.from_id ?? m.fromId ?? m.from_user_id ?? m.sender_id ?? '');
-    if(!userId) { missingSenderId++; skipped++; continue; }
-    if(ADMIN_IDS.has(userId) || userId===BOT_USER_ID) { adminSkipped++; skipped++; continue; }
+    if(userId && (ADMIN_IDS.has(userId) || userId===BOT_USER_ID)) { adminSkipped++; skipped++; continue; }
+    if(!userId) missingSenderId++;
     const text=jsonMessageText(m.text);
     let imageKey='';
     const media=String(m.photo||m.file||'');
@@ -360,7 +420,7 @@ const app=express();
 const upload=multer({dest:IMPORT_DIR,limits:{fileSize:1024*1024*1024}});
 app.get('/',(req,res)=>res.type('html').send(`<!doctype html><meta charset="utf-8"><title>Finding Duplicate Import</title>
 <style>body{font:16px Arial;max-width:620px;margin:50px auto;padding:20px;background:#111;color:#eee}input,button{padding:12px;margin:10px 0;width:100%;box-sizing:border-box}button{background:#d5ad55;border:0;font-weight:bold;cursor:pointer}</style>
-<h2>X-WALLET Finding Duplicate Bot</h2><p>Upload the Telegram Desktop JSON export ZIP (up to 1 GB). JSON is required for numeric sender-ID filtering. Historical employee messages are indexed silently; only new employee submissions generate alerts.</p>
+<h2>X-WALLET Finding Duplicate Bot</h2><p>Upload a Telegram Desktop export ZIP (JSON or HTML, up to 1 GB). Historical messages are indexed silently; only new employee submissions generate alerts. JSON is required to reliably exclude admins by numeric Telegram ID.</p>
 <form method="post" action="/import" enctype="multipart/form-data">
 <label>Import Secret</label><input name="secret" type="password" required>
 <label>Telegram export ZIP</label><input name="archive" type="file" accept=".zip,application/zip" required>
@@ -371,10 +431,16 @@ app.post('/import',upload.single('archive'),async(req,res)=>{
  res.type('html').send('<meta charset="utf-8"><h2>Import started</h2><p>Processing is running. Check the Telegram bot with /status after it finishes. Do not restart the Railway service during import.</p>');
  setImmediate(async()=>{
   try {
-   const result=await importJsonExport(req.file.path,req.file.originalname);
+   let result;
+   try { result=await importJsonExport(req.file.path,req.file.originalname); }
+   catch(e) {
+    if (/No Telegram Desktop JSON export found|Unexpected token|JSON/.test(String(e.message))) {
+     result=await importHtmlExport(req.file.path,req.file.originalname);
+    } else throw e;
+   }
    console.log('History import completed:',result);
    for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,
-    `✅ JSON history import completed\n\nPages: ${result.pages}\nMessages indexed: ${result.imported}\nImage files hashed: ${result.mediaHashed}\nAdmin messages skipped: ${result.adminSkipped}\nMessages without sender ID skipped: ${result.missingSenderId}\nDuplicate matches generated: ${result.duplicateCount}\nEmpty messages skipped: ${result.skipped}`).catch(()=>{});
+    `✅ ${result.format||'JSON'} history import completed\n\nPages: ${result.pages}\nMessages indexed: ${result.imported}\nImage files hashed: ${result.mediaHashed}\nAdmin messages skipped: ${result.adminSkipped}\nMessages without sender ID skipped: ${result.missingSenderId}\nDuplicate matches generated: ${result.duplicateCount}\nEmpty messages skipped: ${result.skipped}`).catch(()=>{});
   } catch(e) {
    console.error('History import failed:',e);
    for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,'❌ History import failed: '+e.message).catch(()=>{});
@@ -411,7 +477,7 @@ bot.command('status',ctx=>{
  if(ctx.chat.type!=='private'||!ADMIN_IDS.has(String(ctx.from.id))) return;
  const adminList=[...ADMIN_IDS];
  const adminFilter=adminList.length ? ` AND user_id NOT IN (${adminList.map(()=>'?').join(',')})` : '';
- const n=db.prepare(`SELECT count(*) n FROM messages WHERE NOT (source='history' AND (user_id IS NULL OR user_id=''))${adminFilter}`).get(...adminList).n;
+ const n=db.prepare(`SELECT count(*) n FROM messages WHERE (user_id IS NULL OR user_id='' OR user_id NOT IN (${adminList.map(()=>'?').join(',')}))`).get(...adminList).n;
  const r=db.prepare("SELECT count(*) n FROM reviews WHERE status='pending'").get().n;
  return ctx.reply(`📊 Indexed messages: ${n}\n⏳ Pending reviews: ${r}`);
 });
@@ -420,8 +486,8 @@ function cleanupExcludedRecords() {
  const idClause=excludedIds.length ? `user_id IN (${excludedIds.map(()=>'?').join(',')})` : '0';
  // Remove stale review cards caused by old admin/bot/ID-less HTML rows.
  db.prepare(`DELETE FROM reviews WHERE
-  first_message_id IN (SELECT id FROM messages WHERE (${idClause}) OR (source='history' AND (user_id IS NULL OR user_id='')))
-  OR duplicate_message_id IN (SELECT id FROM messages WHERE (${idClause}) OR (source='history' AND (user_id IS NULL OR user_id='')))`)
+  first_message_id IN (SELECT id FROM messages WHERE (${idClause}))
+  OR duplicate_message_id IN (SELECT id FROM messages WHERE (${idClause}))`)
   .run(...excludedIds,...excludedIds);
  // Remove live rows authored by configured admins; keep all live employee submissions.
  db.prepare(`DELETE FROM messages WHERE source='live' AND ((${idClause}) OR user_id=?)`)
