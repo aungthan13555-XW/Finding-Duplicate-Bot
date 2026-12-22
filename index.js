@@ -10,10 +10,11 @@ const sharp = require('sharp');
 const Database = require('better-sqlite3');
 
 const TOKEN = process.env.BOT_TOKEN;
-// GROUP_IDS: monitored groups first; fixed notification group is the LAST ID.
+// GROUP_IDS: with one ID, that group is both monitored and the notification destination.
+// With multiple IDs, the final ID is the notification destination and preceding IDs are monitored.
 const GROUP_ID_LIST = (process.env.GROUP_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
-const NOTIFICATION_GROUP_ID = GROUP_ID_LIST.length >= 2 ? GROUP_ID_LIST[GROUP_ID_LIST.length - 1] : '';
-const MONITOR_GROUP_IDS = new Set(GROUP_ID_LIST.slice(0, -1));
+const NOTIFICATION_GROUP_ID = GROUP_ID_LIST.length ? GROUP_ID_LIST[GROUP_ID_LIST.length - 1] : '';
+const MONITOR_GROUP_IDS = new Set(GROUP_ID_LIST.length === 1 ? GROUP_ID_LIST : GROUP_ID_LIST.slice(0, -1));
 const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').map(x => x.trim()).filter(Boolean));
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const DB_PATH = path.join(DATA_DIR, 'finding-duplicate.sqlite');
@@ -22,7 +23,7 @@ const PORT = Number(process.env.PORT || 3000);
 const IMPORT_SECRET = process.env.IMPORT_SECRET || '';
 
 if (!TOKEN) throw new Error('BOT_TOKEN is required');
-if (GROUP_ID_LIST.length < 2) throw new Error('GROUP_IDS must contain monitored group IDs followed by the fixed notification group ID LAST');
+if (GROUP_ID_LIST.length < 1) throw new Error('GROUP_IDS must contain at least one Telegram group ID');
 if (!ADMIN_IDS.size) throw new Error('ADMIN_IDS is required (comma-separated Telegram user IDs)');
 if (!IMPORT_SECRET || IMPORT_SECRET.length < 16) throw new Error('Set IMPORT_SECRET to a random string of at least 16 characters');
 fs.mkdirSync(DATA_DIR, { recursive: true });

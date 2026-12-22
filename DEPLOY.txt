@@ -44,3 +44,5 @@ Duplicate alert behavior:
 - GROUP_IDS contains monitored group IDs first and the fixed notification group ID last.
 - ADMIN_IDS contains Telegram numeric user IDs only.
 - A Telegram media album (media_group_id) is grouped into one submission and can generate at most one alert.
+
+GROUP_IDS configuration: one ID means that group is both monitored and receives duplicate alerts. If you supply multiple IDs, the final ID is the notification group and all preceding IDs are monitored groups.
