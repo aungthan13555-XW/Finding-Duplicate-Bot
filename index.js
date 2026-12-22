@@ -280,7 +280,11 @@ function jsonMessageText(value) {
  return '';
 }
 function extractUserId(value) {
- const m=String(value||'').match(/(?:user)?(\\d+)$/);
+ if (value && typeof value === 'object') {
+  value = value.user_id ?? value.userId ?? value.id ?? value.peer_id ?? '';
+ }
+ const raw=String(value||'').trim();
+ const m=raw.match(/^(?:user)?(\d+)$/i);
  return m ? m[1] : '';
 }
 async function importJsonExport(zipPath, filename) {
@@ -298,7 +302,7 @@ async function importJsonExport(zipPath, filename) {
   }
   if(!exports.length) throw new Error('No Telegram Desktop JSON export found. Please export using JSON format, not HTML.');
   const hasEligibleSender=exports.some(({obj})=>obj.messages.some(m=>{
-   const id=extractUserId(m && (m.from_id||m.fromId||''));
+   const id=extractUserId(m && (m.from_id ?? m.fromId ?? m.from_user_id ?? m.sender_id ?? ''));
    return m && m.type==='message' && id && !ADMIN_IDS.has(id) && id!==BOT_USER_ID;
   }));
   if(!hasEligibleSender) throw new Error('The JSON export contains no messages from eligible employee user IDs. Existing history was not changed.');
@@ -308,10 +312,10 @@ async function importJsonExport(zipPath, filename) {
      OR duplicate_message_id IN (SELECT id FROM messages WHERE source='history')`);
    db.prepare("DELETE FROM messages WHERE source='history'").run();
   })();
-  let imported=0, duplicateCount=0, skipped=0, mediaHashed=0, filesProcessed=0;
+  let imported=0, duplicateCount=0, skipped=0, mediaHashed=0, filesProcessed=0, adminSkipped=0, missingSenderId=0;
   const imageCache=new Map();
   const safeMediaPath=(relative)=>{
-   const clean=String(relative||'').split(/[?#]/)[0].replace(/\\\\/g,'/');
+   const clean=String(relative||'').split(/[?#]/)[0].replace(/\\/g,'/');
    if(!clean || path.isAbsolute(clean) || clean.split('/').includes('..')) return null;
    const p=path.resolve(work,clean);
    return p.startsWith(path.resolve(work)+path.sep) && fs.existsSync(p) ? p : null;
@@ -321,12 +325,13 @@ async function importJsonExport(zipPath, filename) {
    const chatId=String(obj.id||obj.chat_id||('json:'+title));
    for(const m of obj.messages) {
     if(!m || m.type!=='message') { skipped++; continue; }
-    const userId=extractUserId(m.from_id||m.fromId||'');
-    if(!userId || ADMIN_IDS.has(userId) || userId===BOT_USER_ID) { skipped++; continue; }
+    const userId=extractUserId(m.from_id ?? m.fromId ?? m.from_user_id ?? m.sender_id ?? '');
+    if(!userId) { missingSenderId++; skipped++; continue; }
+    if(ADMIN_IDS.has(userId) || userId===BOT_USER_ID) { adminSkipped++; skipped++; continue; }
     const text=jsonMessageText(m.text);
     let imageKey='';
     const media=String(m.photo||m.file||'');
-    if(media && /\\.(jpe?g|png|webp|gif)$/i.test(media)) {
+    if(media && /\.(jpe?g|png|webp|gif)$/i.test(media)) {
      const abs=safeMediaPath(media);
      if(abs) {
       if(!imageCache.has(abs)) {
@@ -346,7 +351,7 @@ async function importJsonExport(zipPath, filename) {
   }
   db.prepare('INSERT INTO imports(chat_id,filename,imported_count,duplicate_count,imported_at) VALUES (?,?,?,?,?)')
    .run('json-export',filename,imported,duplicateCount,Math.floor(Date.now()/1000));
-  return {imported,duplicateCount,pages:filesProcessed,mediaHashed,skipped};
+  return {imported,duplicateCount,pages:filesProcessed,mediaHashed,skipped,adminSkipped,missingSenderId};
  } finally { fs.rmSync(work,{recursive:true,force:true}); }
 }
 
@@ -355,7 +360,7 @@ const app=express();
 const upload=multer({dest:IMPORT_DIR,limits:{fileSize:1024*1024*1024}});
 app.get('/',(req,res)=>res.type('html').send(`<!doctype html><meta charset="utf-8"><title>Finding Duplicate Import</title>
 <style>body{font:16px Arial;max-width:620px;margin:50px auto;padding:20px;background:#111;color:#eee}input,button{padding:12px;margin:10px 0;width:100%;box-sizing:border-box}button{background:#d5ad55;border:0;font-weight:bold;cursor:pointer}</style>
-<h2>X-WALLET Finding Duplicate Bot</h2><p>Upload the Telegram Desktop JSON export ZIP (up to 1 GB).</p>
+<h2>X-WALLET Finding Duplicate Bot</h2><p>Upload the Telegram Desktop JSON export ZIP (up to 1 GB). JSON is required for numeric sender-ID filtering. Historical employee messages are indexed silently; only new employee submissions generate alerts.</p>
 <form method="post" action="/import" enctype="multipart/form-data">
 <label>Import Secret</label><input name="secret" type="password" required>
 <label>Telegram export ZIP</label><input name="archive" type="file" accept=".zip,application/zip" required>
@@ -369,7 +374,7 @@ app.post('/import',upload.single('archive'),async(req,res)=>{
    const result=await importJsonExport(req.file.path,req.file.originalname);
    console.log('History import completed:',result);
    for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,
-    `✅ JSON history import completed\n\nPages: ${result.pages}\nMessages indexed: ${result.imported}\nImage files hashed: ${result.mediaHashed}\nDuplicate matches generated: ${result.duplicateCount}\nEmpty messages skipped: ${result.skipped}`).catch(()=>{});
+    `✅ JSON history import completed\n\nPages: ${result.pages}\nMessages indexed: ${result.imported}\nImage files hashed: ${result.mediaHashed}\nAdmin messages skipped: ${result.adminSkipped}\nMessages without sender ID skipped: ${result.missingSenderId}\nDuplicate matches generated: ${result.duplicateCount}\nEmpty messages skipped: ${result.skipped}`).catch(()=>{});
   } catch(e) {
    console.error('History import failed:',e);
    for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,'❌ History import failed: '+e.message).catch(()=>{});
