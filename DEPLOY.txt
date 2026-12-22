@@ -1,64 +1,39 @@
 X-WALLET FINDING DUPLICATE BOT
 
-Railway Variables (use exactly these five names):
-BOT_TOKEN=your new Telegram bot token
-GROUP_IDS=monitored_group_id_1,monitored_group_id_2,notification_group_id
-ADMIN_IDS=admin_telegram_numeric_user_id_1,admin_telegram_numeric_user_id_2
-DATA_DIR=/data
-IMPORT_SECRET=your random secret of at least 16 characters
+1. Create a NEW Telegram bot with BotFather. Do not reuse the SaveForward bot token.
+2. In BotFather, disable Group Privacy for this new bot, or ensure it can receive all relevant group messages.
+3. Add the new bot to every Finding Place group. Give it permission to read messages and, only if you want admin-approved deletion, delete messages.
+4. Deploy this project as a NEW Railway service. Do not replace or edit the existing SaveForward service.
+5. Add a Railway Volume mounted at /data.
+6. Set environment variables:
+   BOT_TOKEN = new bot token
+   GROUP_IDS = comma-separated group chat IDs, e.g. -1001111111111,-1002222222222
+   ADMIN_IDS = comma-separated admin Telegram numeric user IDs
+   DATA_DIR = /data
+   IMPORT_SECRET = a long random secret (at least 16 characters)
+   PORT = 3000 (Railway normally supplies PORT automatically)
+7. Set the Railway public domain and deploy with npm start.
+8. Open the Railway public domain in a browser. Enter IMPORT_SECRET and upload the Telegram Desktop HTML ZIP. The upload endpoint accepts files up to 1 GB.
+9. Keep the Railway service running until import completes. The bot sends an import summary to admins.
+10. In Telegram, send /status to the bot privately to view indexed message and pending review counts.
 
-GROUP_IDS RULE:
-- Put all Finding Place groups to monitor first.
-- Put the ONE fixed duplicate-notification group ID LAST.
-- The last ID is used only for notifications and is not scanned for customer submissions.
-- Example: GROUP_IDS=-1001111111111,-1002222222222
-  means monitor -1001111111111 and send alerts to -1002222222222.
-
-ADMIN RULES:
-- ADMIN_IDS contains Telegram numeric user IDs only, comma-separated.
-- Admin-authored live messages and bot messages are excluded before indexing.
-- Only ADMIN_IDS can receive private review buttons or use review callbacks.
-- The notification group receives duplicate alerts WITHOUT buttons.
-- Each admin must open the bot and send /start once to receive private review controls.
-- The bot must be a member of each monitored group and the notification group.
-- Disable Group Privacy in BotFather if the bot must read ordinary group messages.
-
-HISTORY IMPORT:
-- Use a Telegram Desktop JSON export ZIP, not HTML. JSON contains sender IDs, which are required to exclude admins accurately.
-- On re-import, old imported history rows and reviews involving those history rows are replaced; live employee records are preserved.
-- Admin IDs and the bot's own ID are skipped during history import.
-- The previous HTML import has no reliable sender IDs. Its ID-less history rows are excluded from future matching; they are replaced when JSON is imported.
-- Upload the JSON ZIP through the Railway public domain. Do not send the large ZIP to the Telegram bot.
-- Keep the service running until import completes.
-
-DATA:
-- Attach a Railway Volume mounted at /data.
-- Database path: /data/finding-duplicate.sqlite
-- Only these five environment variables are required; Railway supplies PORT automatically.
-- No IDs or tokens are hardcoded in this package.
+IMPORTANT
+- This build parses Telegram Desktop HTML exports (messages*.html) and hashes photo files with a 64-bit difference hash.
+- Similarity threshold is Hamming distance <= 8, and the first two hash digits are used as a candidate bucket. This is a practical heuristic, not a guarantee that every crop/re-encode will be detected.
+- Phone and username matching are based on extracted values; text matching requires the same normalized text of at least 30 characters.
+- Imported historical messages cannot be deleted by the bot. Only new live messages can be deleted, and only after an admin presses Confirm & Delete and the bot has Telegram delete permission.
+- The importer indexes all messages in the uploaded Telegram export under the exported group title. Upload one group export per group. The HTML export does not expose a stable Telegram group ID in the page header.
+- Test in a private test group first. This package uses a Docker build based on Node.js 22 and includes Python/make/g++ for native module compilation. Build success must still be confirmed in your Railway Build Logs; live Telegram behavior and your specific export must be validated after deployment.
+- Do not upload the 508 MB history ZIP to Telegram chat; use the Railway web upload page to avoid Telegram Bot API download-size limits.
 
 
-Duplicate alert behavior:
-- Imported history is indexed silently and never emits historical alerts.
-- Only new eligible employee submissions trigger alerts.
-- GROUP_IDS contains monitored group IDs first and the fixed notification group ID last.
-- ADMIN_IDS contains Telegram numeric user IDs only.
-- A Telegram media album (media_group_id) is grouped into one submission and can generate at most one alert.
+HISTORY-FIRST DUPLICATE CHECKING (REQUIRED WORKFLOW):
+1. Upload the Telegram Desktop HTML export ZIP once at the Railway service URL. The import process indexes every readable historical message into the persistent SQLite database under DATA_DIR.
+2. The importer does not send duplicate alerts while importing historical messages.
+3. New group messages are accepted for checking only when at least one historical record is indexed. If history is not indexed, the bot posts a warning instead of silently treating the submission as clear.
+4. Each new employee message is compared first against all imported historical records and then against previously indexed live submissions. A match on phone, WhatsApp phone, customer/client name, or Telegram @username creates a duplicate review alert.
+5. Use /status in a private chat with the bot as an admin. It now reports historical record count separately from live submissions and the latest import.
+6. The SQLite database and imported history remain on the Railway Volume mounted at DATA_DIR across restarts. Do not delete that Volume.
+7. After deploying this version, re-upload the historical ZIP once to rebuild the new nickname/WhatsApp identity columns. New incoming messages then check the imported history automatically.
 
-GROUP_IDS configuration: one ID means that group is both monitored and receives duplicate alerts. If you supply multiple IDs, the final ID is the notification group and all preceding IDs are monitored groups.
-
-
-IDENTITY MATCHING:
-- Historical and new employee submissions are indexed for phone, WhatsApp phone, customer nickname, and Telegram @username.
-- A matching value in any one of these fields can trigger a duplicate alert for a new employee submission.
-- WhatsApp numbers are normalized to digits, as are phone numbers.
-- Nickname extraction uses labelled fields such as Nickname:, Customer Name:, 昵称:, 客户昵称:, and 姓名:.
-- Existing SQLite databases are migrated by adding the new identity columns automatically; do not delete the Railway Volume.
-- Re-upload the historical Telegram export ZIP after deploying this version to rebuild the full history index. Import is silent; only later live employee submissions alert.
-
-
-HISTORY RECONCILIATION:
-- After every successful history import, the bot also checks all previously saved live employee submissions against the imported history and sends duplicate alerts for matches.
-- This includes submissions that arrived before the history ZIP was uploaded.
-- Match fields: phone, WhatsApp number, labelled customer nickname/name, and Telegram @username.
-- History-to-history pairs do not generate alerts; the historical archive is used as the reference index.
+The historical ZIP is not bundled into this source package. It must be uploaded through the service import page; the bot cannot read a ZIP that remains only on a local computer.
