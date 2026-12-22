@@ -162,16 +162,20 @@ function findCandidates(record) {
  for(const v of JSON.parse(record.phone_keys||'[]')) { clauses.push('phone_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  for(const v of JSON.parse(record.username_keys||'[]')) { clauses.push('username_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
+ let candidates=clauses.length
+  ? db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' LIMIT 500').all(...args)
+  : [];
+ // A perceptual hash can differ in any bit position, so prefix-bucketing can miss valid matches.
+ // Scan stored image hashes separately; the expected historical index is modest enough for this.
  if(record.image_key) {
-  // The first two hexadecimal digits provide a fast candidate bucket; exact perceptual distance is checked below.
-  clauses.push('image_key LIKE ?'); args.push(record.image_key.slice(0,2)+'%');
+  const imageRows=db.prepare("SELECT * FROM messages WHERE image_key<>''").all();
+  const seen=new Set(candidates.map(r=>r.id));
+  for(const row of imageRows) if(!seen.has(row.id) && imageDistance(row.image_key,record.image_key)<=8) candidates.push(row);
  }
- if(!clauses.length) return [];
- return db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' LIMIT 500').all(...args)
-  .filter(r => overlapJson(r.phone_keys,record.phone_keys) ||
-   overlapJson(r.username_keys,record.username_keys) ||
-   (record.text_key && r.text_key===record.text_key) ||
-   (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8));
+ return candidates.filter(r => overlapJson(r.phone_keys,record.phone_keys) ||
+  overlapJson(r.username_keys,record.username_keys) ||
+  (record.text_key && r.text_key===record.text_key) ||
+  (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8));
 }
 function saveAndCompare(record) {
  const res=insertMessage.run(record);
