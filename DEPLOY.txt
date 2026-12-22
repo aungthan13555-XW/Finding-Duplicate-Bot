@@ -23,5 +23,5 @@ IMPORTANT
 - Phone and username matching are based on extracted values; text matching requires the same normalized text of at least 30 characters.
 - Imported historical messages cannot be deleted by the bot. Only new live messages can be deleted, and only after an admin presses Confirm & Delete and the bot has Telegram delete permission.
 - The importer indexes all messages in the uploaded Telegram export under the exported group title. Upload one group export per group. The HTML export does not expose a stable Telegram group ID in the page header.
-- Test in a private test group first. This code has passed Node.js syntax validation, but live Telegram/Railway behavior and your specific export should be validated after deployment.
+- Test in a private test group first. This package uses a Docker build based on Node.js 22 and includes Python/make/g++ for native module compilation. Build success must still be confirmed in your Railway Build Logs; live Telegram behavior and your specific export must be validated after deployment.
 - Do not upload the 508 MB history ZIP to Telegram chat; use the Railway web upload page to avoid Telegram Bot API download-size limits.
