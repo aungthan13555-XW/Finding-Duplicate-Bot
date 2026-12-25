@@ -250,9 +250,13 @@ function sendConsolidatedAdminNotice(matches, representative, reviewId) {
  const types=[...new Set(matches.flatMap(x=>x.types))];
  // Each history item is formatted on separate lines. Sender name links directly to the
  // original message in the source supergroup when Telegram provides a message permalink.
- const rows=matches.slice(0,8).map((x,i)=>
-  `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}`
- ).join('\n\n');
+ const rows=matches.slice(0,8).map((x,i)=>{
+  const historyUrl=messageLink(x.first);
+  const historyLink=historyUrl ? `\n🔗 <a href="${historyUrl}">查看历史记录</a>` : '';
+  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}${historyLink}`;
+ }).join('\n\n');
+ const currentUrl=messageLink(representative);
+ const currentLink=currentUrl ? `\n🔗 <a href="${currentUrl}">查看本次提交</a>` : '';
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
 <b>匹配项目：</b>${escapeHtml(types.join('、'))}
@@ -269,7 +273,7 @@ ${rows}
 <b>本次提交：</b>
 👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}`;
+🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}${currentLink}`;
  const keyboard=Markup.inlineKeyboard([
   [Markup.button.callback('✅ 确认重复','review:dup:'+reviewId),Markup.button.callback('❌ 不是重复','review:no:'+reviewId)],
   [Markup.button.callback('🗑️ 确认并删除本次全部消息','review:del:'+reviewId)]
@@ -286,9 +290,13 @@ function sendGroupDuplicateAlert(matches, representative) {
  const ages=JSON.parse(representative.age_keys||'[]');
  const whats=JSON.parse(representative.whatsapp_keys||'[]');
  const types=[...new Set(matches.flatMap(x=>x.types))];
- const history=matches.slice(0,5).map((x,i)=>
-  `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}`
- ).join('\n\n');
+ const history=matches.slice(0,5).map((x,i)=>{
+  const historyUrl=messageLink(x.first);
+  const historyLink=historyUrl ? `\n🔗 <a href="${historyUrl}">查看历史记录</a>` : '';
+  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}${historyLink}`;
+ }).join('\n\n');
+ const currentUrl=messageLink(representative);
+ const currentLink=currentUrl ? `\n🔗 <a href="${currentUrl}">查看本次提交</a>` : '';
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
 <b>匹配项目：</b>${escapeHtml(types.join('、'))}
@@ -305,7 +313,7 @@ ${history}
 <b>本次提交：</b>
 👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}`;
+🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}${currentLink}`;
  bot.telegram.sendMessage(chat,text,{parse_mode:'HTML',disable_web_page_preview:true})
   .then(()=>console.log('重复客户群通知已发送',chat,'匹配历史记录数',matches.length))
   .catch(e=>console.error('重复客户群通知发送失败',chat,e.message));
