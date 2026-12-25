@@ -46,3 +46,25 @@ REPAIR NOTE (v1.2.1):
 - Removed the 500-candidate cap so a matching older record is not hidden behind the first 500 results.
 - Re-importing the same history ZIP now updates existing history rows with repaired identity/image keys instead of silently ignoring them.
 - After deploying v1.2.1, upload the same complete Finding Place export ZIP again once. Existing history rows are updated in place; they are not duplicated. Wait for the completion message and verify /status still reports the full history count.
+
+
+OLD CLIENT GROUP SUPPORT (v1.2.2):
+- Add the Old Client group chat ID to the existing GROUP_IDS comma-separated variable. Keep the Finding Place ID if that group should remain monitored.
+- Keep the same BOT_TOKEN, ADMIN_IDS, DATA_DIR, IMPORT_SECRET and the same Railway Volume mounted at /data.
+- The bot listens to new messages in every GROUP_IDS group when BotFather Group Privacy is disabled and the bot has access to messages.
+- Telegram Bot API does NOT fetch messages sent before the bot was added. Setting "Chat history for new members" to Visible does not change this API limitation.
+- To index Old Client's earlier messages, export that group's HTML history if available, or use an authorized Telegram Desktop export that includes the Old Client chat, then upload the ZIP to the existing import page.
+- This version extracts labelled phone/name/age/address fields and supports compact legacy captions containing a phone followed by a name and age. It matches Phone, WhatsApp, Nickname, Username, Age + Address, text, and perceptually similar images.
+- Age alone or address alone is not treated as a duplicate match, to reduce false positives.
+- Existing history rows are upgraded in place when the same export is imported again.
+
+
+OLD CLIENT GROUP SUPPORT (v1.2.2):
+- Add Old Client's numeric chat ID to the existing GROUP_IDS variable, comma-separated with the existing Finding Place ID. Do not remove the old group unless you intentionally want to stop monitoring it.
+- Keep BOT_TOKEN, ADMIN_IDS, DATA_DIR=/data, IMPORT_SECRET and the existing Railway Volume unchanged.
+- The bot listens to new messages in every configured GROUP_IDS group. BotFather Group Privacy must be disabled and the bot must have access to group messages.
+- Telegram Bot API does not provide the bot with messages sent before it was added. Setting "Chat history for new members" to Visible does not change this limitation.
+- To index old Old Client messages, import a Telegram Desktop HTML export that includes that chat. Upload it through the existing Railway import page. This ZIP still does not implement MTProto account login or automatic pre-join history fetching.
+- Added extraction and matching for customer age and address. Age + Address are only a combined match to reduce false positives; age or address alone does not trigger duplicate alerts.
+- Compact Old Client captions with a phone followed by a name and age are also supported as a heuristic. Please verify with real sample messages before relying on this format.
+- Existing database tables are migrated in place; do not delete the Railway Volume or SQLite database.

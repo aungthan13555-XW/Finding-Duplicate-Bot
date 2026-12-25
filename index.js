@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS messages (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id TEXT NOT NULL, chat_title TEXT, message_id TEXT, user_id TEXT, user_name TEXT,
  message_date INTEGER, text TEXT, phone_keys TEXT, username_keys TEXT, text_key TEXT,
- image_key TEXT, nickname_keys TEXT DEFAULT '[]', whatsapp_keys TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER,
+ image_key TEXT, nickname_keys TEXT DEFAULT '[]', whatsapp_keys TEXT DEFAULT '[]', age_keys TEXT DEFAULT '[]', address_keys TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER,
  UNIQUE(chat_id, message_id, source)
 );
 CREATE INDEX IF NOT EXISTS idx_phone ON messages(phone_keys);
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS imports (
 );
 `);
 
-for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['whatsapp_keys', "TEXT DEFAULT '[]'"]]) {
+for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['whatsapp_keys', "TEXT DEFAULT '[]'"], ['age_keys', "TEXT DEFAULT '[]'"], ['address_keys', "TEXT DEFAULT '[]'"]]) {
  try { db.exec(`ALTER TABLE messages ADD COLUMN ${column} ${definition}`); }
  catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
 }
@@ -65,16 +65,16 @@ for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['wh
 const bot = new Telegraf(TOKEN);
 
 const insertMessage = db.prepare(`INSERT OR IGNORE INTO messages
-(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,source,imported_at)
-VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@source,@imported_at)`);
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at)`);
 const upsertHistoryMessage = db.prepare(`INSERT INTO messages
-(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,source,imported_at)
-VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@source,@imported_at)
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at)
 ON CONFLICT(chat_id,message_id,source) DO UPDATE SET
  chat_title=excluded.chat_title, user_name=excluded.user_name, message_date=excluded.message_date,
  text=excluded.text, phone_keys=excluded.phone_keys, username_keys=excluded.username_keys,
  text_key=excluded.text_key, image_key=excluded.image_key,
- nickname_keys=excluded.nickname_keys, whatsapp_keys=excluded.whatsapp_keys,
+ nickname_keys=excluded.nickname_keys, whatsapp_keys=excluded.whatsapp_keys, age_keys=excluded.age_keys, address_keys=excluded.address_keys,
  imported_at=excluded.imported_at`);
 const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 (first_message_id,duplicate_message_id,match_types,created_at) VALUES (?,?,?,?)`);
@@ -111,20 +111,48 @@ function extractWhatsAppPhones(s='') {
 function extractNicknames(s='') {
  const text = String(s || '').replace(/\u00a0/g, ' ');
  const labels = /(?:client'?s?\s*name|customer'?s?\s*name|customer\s*nickname|nickname|nick\s*name|客户姓名|客户昵称|姓名|昵称)\s*[:：=]\s*/ig;
- // Telegram exports often flatten every form field onto one line. Stop a name at
- // the next known field label rather than consuming the rest of the entire form.
- const nextField = /\s+(?=(?:add\s*date|add\s*\(\s*ig|contact\s*(?:number|no\.?)|phone\s*(?:number|no\.?)?|whatsapp|wa\s*(?:number|no\.?)?|add\s*customer\s*method|client'?s?\s*(?:age|gender|occupation|username|name)|customer'?s?\s*(?:age|gender|occupation|username|name)|current\s*city|clients?\s*hobbies|marital\s*status|model\s*name|finding\s*(?:id|account|username)|chatter\s*username|total\s*finding\s*user)\s*[:：=])/ig;
- const out = [];
- let m;
+ const nextField = /\s+(?=(?:add\s*date|add\s*\(\s*ig|contact\s*(?:number|no\.?)|phone\s*(?:number|no\.?)?|whatsapp|wa\s*(?:number|no\.?)?|add\s*customer\s*method|client'?s?\s*(?:age|gender|occupation|username|name)|customer'?s?\s*(?:age|gender|occupation|username|name)|current\s*city|clients?\s*hobbies|marital\s*status|model\s*name|finding\s*(?:id|account|username)|chatter\s*username|total\s*finding\s*user|address|location)\s*[:：=])/ig;
+ const out=[]; let m;
  while ((m = labels.exec(text))) {
-  const rest = text.slice(labels.lastIndex);
-  nextField.lastIndex = 0;
-  const stop = nextField.exec(rest);
-  let value = (stop ? rest.slice(0, stop.index) : rest.split(/[\r\n,，;；|]/, 1)[0])
-   .replace(/^[\s:：=—-]+|[\s:：=—-]+$/g, '')
-   .trim();
-  value = value.replace(/\s+/g, ' ').slice(0, 60).toLowerCase();
-  if (value && !/^not\s*(found|available)$/i.test(value)) out.push(value);
+  const rest=text.slice(labels.lastIndex); nextField.lastIndex=0; const stop=nextField.exec(rest);
+  let value=(stop?rest.slice(0,stop.index):rest.split(/[\r\n,，;；|]/,1)[0])
+   .replace(/^[\s:：=—-]+|[\s:：=—-]+$/g,'').trim()
+   .replace(/\s+/g,' ').slice(0,60).toLowerCase();
+  if(value&&!/^not\s*(found|available)$/i.test(value)) out.push(value);
+ }
+ // Compact Old Client caption: phone followed by a customer name and age.
+ if (!out.length && extractPhones(text).length) {
+  let rest=text.replace(/(?:\+?\d[\d\s().-]{6,}\d)/g,' ')
+   .replace(/\b\d{1,3}\b/g,' ')
+   .replace(/(?:age|address|city|country|location|phone|contact|whatsapp)\s*[:：=]?/ig,' ')
+   .replace(/https?:\/\/\S+|@[A-Za-z0-9_]{4,32}/g,' ')
+   .replace(/[^\p{L}\p{N}\s'-]/gu,' ')
+   .replace(/\s+/g,' ').trim();
+  const words=rest.split(/\s+/).filter(Boolean);
+  if(words.length>=1 && words.length<=4) out.push(words.join(' ').toLowerCase());
+ }
+ return [...new Set(out)].sort();
+}
+function extractAges(s='') {
+ const text=String(s||''); const out=[];
+ const re=/(?:client'?s?\s*age|customer'?s?\s*age|age)\s*[:：=]?\s*(\d{1,3})/ig;
+ let m; while((m=re.exec(text))) { const n=Number(m[1]); if(n>=18&&n<=110) out.push(String(n)); }
+ if(!out.length && extractPhones(text).length) {
+  const tail=text.replace(/(?:\+?\d[\d\s().-]{6,}\d)/g,' ');
+  const nums=tail.match(/\b(1[89]|[2-9]\d|10\d|110)\b/g)||[];
+  for(const n of nums) out.push(n);
+ }
+ return [...new Set(out)].sort();
+}
+function extractAddresses(s='') {
+ const text=String(s||'');
+ const labels=/(?:current\s*city(?:\s*of\s*residence\/country)?|city|country|address|location|居住城市|地址|国家)\s*[:：=]\s*/ig;
+ const out=[]; let m;
+ while((m=labels.exec(text))) {
+  const tail=text.slice(labels.lastIndex);
+  const stop=tail.search(/\s+(?=(?:client'?s?\s*(?:name|age|occupation)|customer'?s?\s*(?:name|age)|contact\s*(?:number|no\.?)|phone|whatsapp|marital\s*status|finding\s*id|total\s*finding)\s*[:：=])/i);
+  let v=(stop>=0?tail.slice(0,stop):tail.split(/[\r\n;；|]/,1)[0]).trim().replace(/\s+/g,' ').toLowerCase();
+  if(v) out.push(v.slice(0,100));
  }
  return [...new Set(out)].sort();
 }
@@ -143,6 +171,7 @@ function makeRecord({chatId,chatTitle,messageId,userId,userName,date,text,imageK
   message_date:Number(date)||Math.floor(Date.now()/1000), text:text||'',
   phone_keys:JSON.stringify(extractPhones(text)), whatsapp_keys:JSON.stringify(extractWhatsAppPhones(text)),
   nickname_keys:JSON.stringify(extractNicknames(text)), username_keys:JSON.stringify(extractUsernames(text)),
+  age_keys:JSON.stringify(extractAges(text)), address_keys:JSON.stringify(extractAddresses(text)),
   text_key:hashText(text), image_key:imageKey||'', source, imported_at:Math.floor(Date.now()/1000)
  };
 }
@@ -156,6 +185,7 @@ function matchTypes(a,b) {
  if (overlapJson(a.whatsapp_keys,b.whatsapp_keys)) out.push('WhatsApp');
  if (overlapJson(a.nickname_keys,b.nickname_keys)) out.push('Nickname');
  if (overlapJson(a.username_keys,b.username_keys)) out.push('Username');
+ if (overlapJson(a.age_keys,b.age_keys) && overlapJson(a.address_keys,b.address_keys)) out.push('Age + Address');
  if (a.text_key && a.text_key===b.text_key) out.push('Text');
  if (a.image_key && b.image_key && imageDistance(a.image_key,b.image_key)<=8) out.push('Image');
  return out;
@@ -188,6 +218,8 @@ function createReview(first, dup, types) {
  const nicknames=[...new Set([...JSON.parse(first.nickname_keys||'[]'),...JSON.parse(dup.nickname_keys||'[]')])];
  const usernames=[...new Set([...JSON.parse(first.username_keys||'[]'),...JSON.parse(dup.username_keys||'[]')])];
  const whatsapps=[...new Set([...JSON.parse(first.whatsapp_keys||'[]'),...JSON.parse(dup.whatsapp_keys||'[]')])];
+ const ages=[...new Set([...JSON.parse(first.age_keys||'[]'),...JSON.parse(dup.age_keys||'[]')])];
+ const addresses=[...new Set([...JSON.parse(first.address_keys||'[]'),...JSON.parse(dup.address_keys||'[]')])];
  const body =
 `⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️
 
@@ -224,6 +256,7 @@ function findCandidates(record) {
  for(const v of JSON.parse(record.username_keys||'[]')) { clauses.push('username_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  for(const v of JSON.parse(record.nickname_keys||'[]')) { clauses.push('nickname_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  for(const v of JSON.parse(record.whatsapp_keys||'[]')) { clauses.push('whatsapp_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
+ for(const v of JSON.parse(record.age_keys||'[]')) { clauses.push('age_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
  let candidates=clauses.length
   ? db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' ').all(...args)
@@ -240,6 +273,7 @@ function findCandidates(record) {
   overlapJson(r.whatsapp_keys,record.whatsapp_keys) ||
   overlapJson(r.nickname_keys,record.nickname_keys) ||
   overlapJson(r.username_keys,record.username_keys) ||
+  (overlapJson(r.age_keys,record.age_keys) && overlapJson(r.address_keys,record.address_keys)) ||
   (record.text_key && r.text_key===record.text_key) ||
   (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8)
  );
