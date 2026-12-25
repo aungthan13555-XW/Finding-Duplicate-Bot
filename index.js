@@ -211,80 +211,91 @@ function fmtDate(ts) {
 }
 function createReview(first, dup, types) {
  const result=insertReview.run(first.id,dup.id,types.join(' + '),Math.floor(Date.now()/1000));
- if (!result.changes) return;
+ if (!result.changes) return false;
  const reviewId=Number(result.lastInsertRowid);
  const firstLink=messageLink(first), dupLink=messageLink(dup);
  const phones=[...new Set([...JSON.parse(first.phone_keys||'[]'),...JSON.parse(dup.phone_keys||'[]')])];
  const nicknames=[...new Set([...JSON.parse(first.nickname_keys||'[]'),...JSON.parse(dup.nickname_keys||'[]')])];
- const usernames=[...new Set([...JSON.parse(first.username_keys||'[]'),...JSON.parse(dup.username_keys||'[]')])];
  const whatsapps=[...new Set([...JSON.parse(first.whatsapp_keys||'[]'),...JSON.parse(dup.whatsapp_keys||'[]')])];
- const ages=[...new Set([...JSON.parse(first.age_keys||'[]'),...JSON.parse(dup.age_keys||'[]')])];
- const addresses=[...new Set([...JSON.parse(first.address_keys||'[]'),...JSON.parse(dup.address_keys||'[]')])];
  const body =
-`⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️
+`⚠️ <b>检测到重复客户</b> ⚠️
 
-<b>Match Type:</b> ${escapeHtml(types.join(' + '))}
+<b>匹配项目：</b>${escapeHtml(types.join('、'))}
 
-<b>Customer Information:</b>
-📞 Phone: <code>${escapeHtml(phones.join(', ')||'Not found')}</code>
+<b>客户资料：</b>
+📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
+👤 客户昵称：${escapeHtml(nicknames.join('、')||'未识别')}
+📱 WhatsApp：<code>${escapeHtml(whatsapps.join('、')||'未识别')}</code>
 
-<b>First Submission:</b>
-👤 ${escapeHtml(first.user_name)}
-📅 Submitted: ${fmtDate(first.message_date)}
-🏷️ Group: ${escapeHtml(first.chat_title)}
-${firstLink ? `🔗 <a href="${firstLink}">View first message</a>` : ''}
+<b>首次提交：</b>
+👤 提交人：${escapeHtml(first.user_name)}
+📅 日期：${fmtDate(first.message_date)}
+🏷️ 群组：${escapeHtml(first.chat_title)}
+${firstLink ? `🔗 <a href="${firstLink}">查看首次提交</a>` : ''}
 
-<b>Duplicate Submission:</b>
-👤 ${escapeHtml(dup.user_name)}
-📅 Submitted: ${fmtDate(dup.message_date)}
-🏷️ Group: ${escapeHtml(dup.chat_title)}
-${dupLink ? `🔗 <a href="${dupLink}">View duplicate message</a>` : ''}
+<b>本次重复提交：</b>
+👤 提交人：${escapeHtml(dup.user_name)}
+📅 日期：${fmtDate(dup.message_date)}
+🏷️ 群组：${escapeHtml(dup.chat_title)}
+${dupLink ? `🔗 <a href="${dupLink}">查看本次提交</a>` : ''}
 
-<b>${types.length} Matching Fields</b>
-
-<b>Admin Review Required</b>
-No message will be deleted unless an administrator confirms and chooses deletion.`;
+<b>审核状态：</b>等待管理员确认
+ℹ️ 未经管理员确认，不会删除任何消息。`;
  const keyboard=Markup.inlineKeyboard([
-  [Markup.button.callback('✅ Confirm Duplicate','review:dup:'+reviewId),Markup.button.callback('❌ Not Duplicate','review:no:'+reviewId)],
-  [Markup.button.callback('🗑 Confirm & Delete Duplicate','review:del:'+reviewId)]
+  [Markup.button.callback('✅ 确认重复','review:dup:'+reviewId),Markup.button.callback('❌ 不是重复','review:no:'+reviewId)],
+  [Markup.button.callback('🗑️ 确认并删除重复消息','review:del:'+reviewId)]
  ]);
- // Private admin review cards retain the existing interactive buttons.
  for (const admin of ADMIN_IDS) {
   bot.telegram.sendMessage(admin,body,{parse_mode:'HTML',...keyboard})
-   .catch(e=>console.error('Admin notification failed',String(admin),e.message));
+   .catch(e=>console.error('管理员私聊通知失败',String(admin),e.message));
  }
-
- // Public informational alert goes to the group where the duplicate was posted.
- // Review buttons stay private to administrators.
- const destinationGroup = String(dup.chat_id || '');
- if (GROUP_IDS.has(destinationGroup)) {
-  const groupBody =
-   `⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️\\n\\n` +
-   `<b>Match Type:</b> ${escapeHtml(types.join(' + '))}\\n` +
-   `<b>Customer Information:</b>\\n` +
-   `📞 Phone: <code>${escapeHtml(phones.join(', ') || 'Not found')}</code>\\n` +
-   `👤 Nickname: ${escapeHtml(nicknames.join(', ') || 'Not found')}\\n` +
-   `📱 WhatsApp: <code>${escapeHtml(whatsapps.join(', ') || 'Not found')}</code>\\n\\n` +
-   `<b>First Submission:</b>\\n` +
-   `👤 ${escapeHtml(first.user_name)}\\n` +
-   `📅 ${fmtDate(first.message_date)}\\n` +
-   `🏷️ ${escapeHtml(first.chat_title)}\\n` +
-   `${firstLink ? `🔗 <a href="${firstLink}">View first message</a>\\n` : ''}` +
-   `\\n<b>New Submission:</b>\\n` +
-   `👤 ${escapeHtml(dup.user_name)}\\n` +
-   `📅 ${fmtDate(dup.message_date)}\\n` +
-   `🏷️ ${escapeHtml(dup.chat_title)}\\n` +
-   `${dupLink ? `🔗 <a href="${dupLink}">View duplicate message</a>\\n` : ''}` +
-   `\\n<b>Admin review required.</b> No message has been deleted.`;
-  bot.telegram.sendMessage(destinationGroup,groupBody,{
-   parse_mode:'HTML',
-   disable_web_page_preview:true
-  }).then(()=>console.log('Duplicate group notification sent',destinationGroup,'review',reviewId))
-   .catch(e=>console.error('Duplicate group notification failed',destinationGroup,e.message));
- } else {
-  console.error('Duplicate group notification skipped: source chat is not in GROUP_IDS',destinationGroup);
- }
+ return true;
 }
+
+function sendGroupDuplicateAlert(matches, dup) {
+ if (!matches.length) return;
+ const destinationGroup=String(dup.chat_id||'');
+ if (!GROUP_IDS.has(destinationGroup)) {
+  console.error('重复客户群通知跳过：提交群不在 GROUP_IDS',destinationGroup);
+  return;
+ }
+ const phones=[...new Set(JSON.parse(dup.phone_keys||'[]'))];
+ const nicknames=[...new Set(JSON.parse(dup.nickname_keys||'[]'))];
+ const whatsapps=[...new Set(JSON.parse(dup.whatsapp_keys||'[]'))];
+ const allTypes=[...new Set(matches.flatMap(x=>x.types))];
+ const previous=matches.slice(0,5).map((item,index)=>{
+  const row=item.first, link=messageLink(row);
+  return `${index+1}. 👤 ${escapeHtml(row.user_name)}\n📅 ${fmtDate(row.message_date)}\n🏷️ ${escapeHtml(row.chat_title)}${link?`\n🔗 <a href="${link}">查看历史记录</a>`:''}`;
+ }).join('\n\n');
+ const dupLink=messageLink(dup);
+ const groupBody =
+`⚠️ <b>检测到重复客户</b> ⚠️
+
+<b>匹配项目：</b>${escapeHtml(allTypes.join('、'))}
+
+<b>客户资料：</b>
+📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
+👤 客户昵称：${escapeHtml(nicknames.join('、')||'未识别')}
+📱 WhatsApp：<code>${escapeHtml(whatsapps.join('、')||'未识别')}</code>
+
+<b>历史重复记录（${matches.length} 条）：</b>
+${previous}
+
+<b>本次提交：</b>
+👤 提交人：${escapeHtml(dup.user_name)}
+📅 日期：${fmtDate(dup.message_date)}
+🏷️ 群组：${escapeHtml(dup.chat_title)}
+${dupLink?`🔗 <a href="${dupLink}">查看本次提交</a>`:''}
+
+⚠️ <b>请管理员私聊机器人审核。</b>
+ℹ️ 本通知仅作提醒，不会自动删除消息。`;
+ bot.telegram.sendMessage(destinationGroup,groupBody,{
+  parse_mode:'HTML',
+  disable_web_page_preview:true
+ }).then(()=>console.log('重复客户群通知已发送',destinationGroup,'匹配历史记录数',matches.length))
+   .catch(e=>console.error('重复客户群通知发送失败',destinationGroup,e.message));
+}
+
 function findCandidates(record) {
  const clauses=[], args=[];
  for(const v of JSON.parse(record.phone_keys||'[]')) { clauses.push('phone_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
@@ -320,11 +331,20 @@ function saveAndCompare(record) {
  // Historical archive is an index only; never emit alerts while importing old messages.
  if (record.source === 'history') return 0;
  let created=0;
+ const matched=[];
  for (const candidate of findCandidates(record)) {
   if (candidate.id===current.id) continue;
   const types=matchTypes(candidate,current);
-  if (types.length) { createReview(candidate,current,types); created++; }
+  if (types.length) {
+   const wasCreated=createReview(candidate,current,types);
+   if (wasCreated) {
+    matched.push({first:candidate,types});
+    created++;
+   }
+  }
  }
+ // Exactly one group alert for each newly submitted message, regardless of match count.
+ if (matched.length) sendGroupDuplicateAlert(matched,current);
  return created;
 }
 

@@ -95,3 +95,11 @@ CHINESE NOTIFICATION / ONE GROUP ALERT FIX (v1.2.5):
 - Each historical match still gets its own private administrator review card and review buttons, preserving the existing review workflow.
 - Group alert is informational only. It contains no delete buttons and does not delete messages.
 - Telegram always displays the bot's sender identity/name on messages it sends; the message body no longer repeats the bot name or includes a separate bot heading.
+
+
+VERSION 1.2.6 CRITICAL NOTIFICATION FIX
+- Removes the old English/literal-backslash-n group notification path from createReview.
+- Private administrator review cards use Chinese labels and retain inline review actions.
+- Sends one consolidated Chinese group notification per incoming duplicate submission, with real line breaks.
+- Does not post the bot's own name in the message body; Telegram sender identity remains controlled by Telegram.
+- Historical imports remain silent; only new live submissions trigger alerts.
