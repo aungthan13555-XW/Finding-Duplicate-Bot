@@ -86,3 +86,12 @@ GROUP ALERT FIX (v1.2.4):
 - Group alert sends only if dup.chat_id is present in GROUP_IDS. Verify GROUP_IDS includes both monitored group IDs exactly as numeric chat IDs.
 - Bot must be able to send messages in the source group. Successful sends and failures are now logged explicitly.
 - No new Railway variable. Preserve existing database and mounted Volume.
+
+
+CHINESE NOTIFICATION / ONE GROUP ALERT FIX (v1.2.5):
+- Fixed literal backslash-n rendering by using actual newline characters in Telegram HTML message text.
+- Both administrator private review cards and group duplicate alerts are now Chinese.
+- Multiple historical matches for one incoming submission are consolidated into ONE group alert listing up to five matched historical submissions and the total match count.
+- Each historical match still gets its own private administrator review card and review buttons, preserving the existing review workflow.
+- Group alert is informational only. It contains no delete buttons and does not delete messages.
+- Telegram always displays the bot's sender identity/name on messages it sends; the message body no longer repeats the bot name or includes a separate bot heading.
