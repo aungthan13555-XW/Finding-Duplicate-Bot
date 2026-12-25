@@ -82,6 +82,19 @@ const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 function escapeHtml(s='') {
  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+// Remove literal escaped newline sequences from imported historical fields before display.
+function cleanDisplayText(value='') {
+ return String(value ?? '')
+  .replace(/\\\\r\\\\n|\\\\n|\\\\r/g, ' ')
+  .replace(/[\\r\\n]+/g, ' ')
+  .replace(/\\s+/g, ' ')
+  .trim();
+}
+function historySenderLink(row) {
+ const label = escapeHtml(cleanDisplayText(row.user_name || '未知员工'));
+ const url = messageLink(row);
+ return url ? `<a href="${url}">${label}</a>` : label;
+}
 function normalizeText(s='') {
  return String(s).normalize('NFKC').toLowerCase().replace(/https?:\/\/\S+/g,' ')
   .replace(/[^\p{L}\p{N}@+]/gu,' ').replace(/\s+/g,' ').trim();
@@ -124,7 +137,7 @@ function extractNicknames(s='') {
    && !/^(?:age\s*[:：]?\s*)?\d{2,3}$/i.test(x)
    && !/(?:\+?\d[\d\s().-]{6,}\d)/.test(x)
    && !/^https?:\/\//i.test(x));
-  if(candidate && candidate.length<=60) out.push(candidate.toLowerCase());
+  if(candidate && candidate.length<=60 && !extractUsernames(text).length) out.push(candidate.toLowerCase());
  }
  return [...new Set(out)].sort();
 }
@@ -165,7 +178,7 @@ function extractAddresses(s='') {
   if(ageLine>=0) {
    const candidate=lines[0];
    const last=lines[lines.length-1];
-   if(last && last!==candidate && last.length<=80) out.push(last.toLowerCase());
+   if(last && last.length<=80) out.push(last.toLowerCase());
   }
  }
  return [...new Set(out)].sort();
@@ -235,7 +248,11 @@ function sendConsolidatedAdminNotice(matches, representative, reviewId) {
  const ages=JSON.parse(representative.age_keys||'[]');
  const whats=JSON.parse(representative.whatsapp_keys||'[]');
  const types=[...new Set(matches.flatMap(x=>x.types))];
- const rows=matches.slice(0,8).map((x,i)=>`${i+1}. 👤 ${escapeHtml(x.first.user_name)}\\n📅 ${fmtDate(x.first.message_date)}\\n🏷️ ${escapeHtml(x.first.chat_title)}`).join('\\n\\n');
+ // Each history item is formatted on separate lines. Sender name links directly to the
+ // original message in the source supergroup when Telegram provides a message permalink.
+ const rows=matches.slice(0,8).map((x,i)=>
+  `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}`
+ ).join('\n\n');
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
 <b>匹配项目：</b>${escapeHtml(types.join('、'))}
@@ -250,14 +267,14 @@ function sendConsolidatedAdminNotice(matches, representative, reviewId) {
 ${rows}
 
 <b>本次提交：</b>
-👤 提交人：${escapeHtml(representative.user_name)}
+👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(representative.chat_title)}`;
+🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}`;
  const keyboard=Markup.inlineKeyboard([
   [Markup.button.callback('✅ 确认重复','review:dup:'+reviewId),Markup.button.callback('❌ 不是重复','review:no:'+reviewId)],
   [Markup.button.callback('🗑️ 确认并删除本次全部消息','review:del:'+reviewId)]
  ]);
- for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,text,{parse_mode:'HTML',...keyboard})
+ for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,text,{parse_mode:'HTML',disable_web_page_preview:true,...keyboard})
   .catch(e=>console.error('管理员私聊通知失败',String(admin),e.message));
 }
 function sendGroupDuplicateAlert(matches, representative) {
@@ -269,7 +286,9 @@ function sendGroupDuplicateAlert(matches, representative) {
  const ages=JSON.parse(representative.age_keys||'[]');
  const whats=JSON.parse(representative.whatsapp_keys||'[]');
  const types=[...new Set(matches.flatMap(x=>x.types))];
- const history=matches.slice(0,5).map((x,i)=>`${i+1}. 👤 ${escapeHtml(x.first.user_name)}\\n📅 ${fmtDate(x.first.message_date)}\\n🏷️ ${escapeHtml(x.first.chat_title)}`).join('\\n\\n');
+ const history=matches.slice(0,5).map((x,i)=>
+  `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}`
+ ).join('\n\n');
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
 <b>匹配项目：</b>${escapeHtml(types.join('、'))}
@@ -284,9 +303,9 @@ function sendGroupDuplicateAlert(matches, representative) {
 ${history}
 
 <b>本次提交：</b>
-👤 提交人：${escapeHtml(representative.user_name)}
+👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(representative.chat_title)}`;
+🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}`;
  bot.telegram.sendMessage(chat,text,{parse_mode:'HTML',disable_web_page_preview:true})
   .then(()=>console.log('重复客户群通知已发送',chat,'匹配历史记录数',matches.length))
   .catch(e=>console.error('重复客户群通知发送失败',chat,e.message));
@@ -378,7 +397,7 @@ async function processIncomingBatch(ctx,messages,submissionKey) {
   await ctx.reply('⚠️ 历史记录尚未同步完成，本条资料暂不进行重复检测。请管理员先导入历史记录 ZIP。').catch(()=>{});
   return;
  }
- const combinedText=messages.map(m=>m.caption||m.text||'').filter(Boolean).join('\\n');
+ const combinedText=messages.map(m=>m.caption||m.text||'').filter(Boolean).join('\n');
  const records=[];
  for(const m of messages) records.push(await createLiveRecord(ctx,m,combinedText,submissionKey));
  try { saveAndCompareBatch(records); } catch(e) { console.error('Message indexing error:',e); }
@@ -396,7 +415,7 @@ bot.on('message',async(ctx,next)=>{
   bucket.timer=setTimeout(async()=>{
    albumBuffers.delete(key);
    await processIncomingBatch(bucket.ctx,bucket.messages,String(m.media_group_id));
-  },1800);
+  },3000);
   return next();
  }
  await processIncomingBatch(ctx,[m],String(m.message_id));
