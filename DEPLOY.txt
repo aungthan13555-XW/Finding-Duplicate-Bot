@@ -103,3 +103,13 @@ VERSION 1.2.6 CRITICAL NOTIFICATION FIX
 - Sends one consolidated Chinese group notification per incoming duplicate submission, with real line breaks.
 - Does not post the bot's own name in the message body; Telegram sender identity remains controlled by Telegram.
 - Historical imports remain silent; only new live submissions trigger alerts.
+
+
+VERSION 1.2.7 - REQUESTED TARGETED CHANGES ONLY
+- Telegram media groups (albums) are buffered for 1.8 seconds and processed as one submission.
+- One consolidated admin private notification and one group notification are sent per album, not per photo.
+- Age is displayed under customer nickname in group and admin notifications, sourced from extracted age_keys.
+- Removed the two trailing group-notification lines requesting private admin review / stating no automatic deletion.
+- Added messages.submission_key migration. All live photo messages in one Telegram media_group_id share the key.
+- Confirm & Delete now deletes every Telegram message belonging to that submitted album and updates all related pending reviews. If any deletion fails, the bot reports partial failure and does not claim success.
+- Existing history rows, database, and other workflows are retained. No new Railway environment variable.
