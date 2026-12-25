@@ -1,6 +1,6 @@
 {
   "name": "findingplace-duplicate-bot",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "private": true,
   "main": "index.js",
   "scripts": {

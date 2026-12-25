@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS messages (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  chat_id TEXT NOT NULL, chat_title TEXT, message_id TEXT, user_id TEXT, user_name TEXT,
  message_date INTEGER, text TEXT, phone_keys TEXT, username_keys TEXT, text_key TEXT,
- image_key TEXT, nickname_keys TEXT DEFAULT '[]', whatsapp_keys TEXT DEFAULT '[]', age_keys TEXT DEFAULT '[]', address_keys TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER,
+ image_key TEXT, nickname_keys TEXT DEFAULT '[]', whatsapp_keys TEXT DEFAULT '[]', age_keys TEXT DEFAULT '[]', address_keys TEXT DEFAULT '[]', source TEXT DEFAULT 'live', imported_at INTEGER, submission_key TEXT,
  UNIQUE(chat_id, message_id, source)
 );
 CREATE INDEX IF NOT EXISTS idx_phone ON messages(phone_keys);
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS imports (
 );
 `);
 
-for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['whatsapp_keys', "TEXT DEFAULT '[]'"], ['age_keys', "TEXT DEFAULT '[]'"], ['address_keys', "TEXT DEFAULT '[]'"]]) {
+for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['whatsapp_keys', "TEXT DEFAULT '[]'"], ['age_keys', "TEXT DEFAULT '[]'"], ['address_keys', "TEXT DEFAULT '[]'"], ['submission_key', "TEXT"]]) {
  try { db.exec(`ALTER TABLE messages ADD COLUMN ${column} ${definition}`); }
  catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
 }
@@ -65,17 +65,17 @@ for (const [column, definition] of [['nickname_keys', "TEXT DEFAULT '[]'"], ['wh
 const bot = new Telegraf(TOKEN);
 
 const insertMessage = db.prepare(`INSERT OR IGNORE INTO messages
-(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at)
-VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at)`);
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at,submission_key)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at,@submission_key)`);
 const upsertHistoryMessage = db.prepare(`INSERT INTO messages
-(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at)
-VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at)
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,age_keys,address_keys,source,imported_at,submission_key)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@age_keys,@address_keys,@source,@imported_at,@submission_key)
 ON CONFLICT(chat_id,message_id,source) DO UPDATE SET
  chat_title=excluded.chat_title, user_name=excluded.user_name, message_date=excluded.message_date,
  text=excluded.text, phone_keys=excluded.phone_keys, username_keys=excluded.username_keys,
  text_key=excluded.text_key, image_key=excluded.image_key,
  nickname_keys=excluded.nickname_keys, whatsapp_keys=excluded.whatsapp_keys, age_keys=excluded.age_keys, address_keys=excluded.address_keys,
- imported_at=excluded.imported_at`);
+ imported_at=excluded.imported_at, submission_key=excluded.submission_key`);
 const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 (first_message_id,duplicate_message_id,match_types,created_at) VALUES (?,?,?,?)`);
 
@@ -87,13 +87,12 @@ function normalizeText(s='') {
   .replace(/[^\p{L}\p{N}@+]/gu,' ').replace(/\s+/g,' ').trim();
 }
 function extractPhones(s='') {
- // Remove non-contact identifiers before scanning numbers, so Finding IDs, Telegram IDs,
- // employee IDs and ages are not accidentally indexed as customer phone numbers.
- const cleaned = String(s || '')
-  .replace(/(?:finding\s*id|telegram\s*id|employee\s*id|user\s*id|record\s*id|age)\s*[:：=]\s*[+\d][\d\s().-]*/ig, ' ')
-  .replace(/(?:add\s*date|date)\s*[:：=]\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/ig, ' ');
- const matches = cleaned.match(/(?:\+?\d[\d\s().-]{6,}\d)/g) || [];
- return [...new Set(matches.map(v => v.replace(/\D/g,'')).filter(v => v.length >= 8 && v.length <= 15))].sort();
+ const cleaned=String(s||'')
+  .replace(/@[A-Za-z0-9_]{4,32}/g,' ')
+  .replace(/(?:finding\s*id|telegram\s*id|employee\s*id|user\s*id|record\s*id|age)\s*[:：=]\s*[+\d][\d\s().-]*/ig,' ')
+  .replace(/(?:add\s*date|date)\s*[:：=]\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/ig,' ');
+ const matches=cleaned.match(/(?:\+\s*\d[\d\s().-]{6,}\d|\b\d[\d\s().-]{7,}\d\b)/g)||[];
+ return [...new Set(matches.map(v=>v.replace(/\D/g,'')).filter(v=>v.length>=8&&v.length<=15))].sort();
 }
 
 function extractWhatsAppPhones(s='') {
@@ -109,41 +108,42 @@ function extractWhatsAppPhones(s='') {
  return [...new Set(out)].sort();
 }
 function extractNicknames(s='') {
- const text = String(s || '').replace(/\u00a0/g, ' ');
- const labels = /(?:client'?s?\s*name|customer'?s?\s*name|customer\s*nickname|nickname|nick\s*name|客户姓名|客户昵称|姓名|昵称)\s*[:：=]\s*/ig;
- const nextField = /\s+(?=(?:add\s*date|add\s*\(\s*ig|contact\s*(?:number|no\.?)|phone\s*(?:number|no\.?)?|whatsapp|wa\s*(?:number|no\.?)?|add\s*customer\s*method|client'?s?\s*(?:age|gender|occupation|username|name)|customer'?s?\s*(?:age|gender|occupation|username|name)|current\s*city|clients?\s*hobbies|marital\s*status|model\s*name|finding\s*(?:id|account|username)|chatter\s*username|total\s*finding\s*user|address|location)\s*[:：=])/ig;
+ const text=String(s||'').replace(/\u00a0/g,' ');
+ const labels=/(?:client'?s?\s*name|customer'?s?\s*name|customer\s*nickname|nickname|nick\s*name|客户姓名|客户昵称|姓名|昵称)\s*[:：=]\s*/ig;
+ const nextField=/\s+(?=(?:add\s*date|contact\s*(?:number|no\.?)|phone|whatsapp|client'?s?\s*(?:age|gender|occupation|username|name)|customer'?s?\s*(?:age|gender|username|name)|current\s*city|clients?\s*hobbies|marital\s*status|finding\s*(?:id|username)|address|location)\s*[:：=])/ig;
  const out=[]; let m;
- while ((m = labels.exec(text))) {
+ while((m=labels.exec(text))) {
   const rest=text.slice(labels.lastIndex); nextField.lastIndex=0; const stop=nextField.exec(rest);
   let value=(stop?rest.slice(0,stop.index):rest.split(/[\r\n,，;；|]/,1)[0])
-   .replace(/^[\s:：=—-]+|[\s:：=—-]+$/g,'').trim()
-   .replace(/\s+/g,' ').slice(0,60).toLowerCase();
-  if(value&&!/^not\s*(found|available)$/i.test(value)) out.push(value);
+   .replace(/^[\s:：=—-]+|[\s:：=—-]+$/g,'').trim().replace(/\s+/g,' ').slice(0,60);
+  if(value&&!/^not\s*(found|available)$/i.test(value)) out.push(value.toLowerCase());
  }
- // Compact Old Client caption: phone followed by a customer name and age.
- if (!out.length && extractPhones(text).length) {
-  let rest=text.replace(/(?:\+?\d[\d\s().-]{6,}\d)/g,' ')
-   .replace(/\b\d{1,3}\b/g,' ')
-   .replace(/(?:age|address|city|country|location|phone|contact|whatsapp)\s*[:：=]?/ig,' ')
-   .replace(/https?:\/\/\S+|@[A-Za-z0-9_]{4,32}/g,' ')
-   .replace(/[^\p{L}\p{N}\s'-]/gu,' ')
-   .replace(/\s+/g,' ').trim();
-  const words=rest.split(/\s+/).filter(Boolean);
-  if(words.length>=1 && words.length<=4) out.push(words.join(' ').toLowerCase());
+ if(!out.length && extractAges(text).length) {
+  const lines=text.split(/[\r\n]+/).map(x=>x.trim()).filter(Boolean);
+  const candidate=lines.find(x=>x && !/@[A-Za-z0-9_]{4,32}/.test(x)
+   && !/^(?:age\s*[:：]?\s*)?\d{2,3}$/i.test(x)
+   && !/(?:\+?\d[\d\s().-]{6,}\d)/.test(x)
+   && !/^https?:\/\//i.test(x));
+  if(candidate && candidate.length<=60) out.push(candidate.toLowerCase());
  }
  return [...new Set(out)].sort();
 }
+
 function extractAges(s='') {
- const text=String(s||''); const out=[];
- const re=/(?:client'?s?\s*age|customer'?s?\s*age|age)\s*[:：=]?\s*(\d{1,3})/ig;
- let m; while((m=re.exec(text))) { const n=Number(m[1]); if(n>=18&&n<=110) out.push(String(n)); }
- if(!out.length && extractPhones(text).length) {
-  const tail=text.replace(/(?:\+?\d[\d\s().-]{6,}\d)/g,' ');
-  const nums=tail.match(/\b(1[89]|[2-9]\d|10\d|110)\b/g)||[];
-  for(const n of nums) out.push(n);
+ const text=String(s||'').replace(/@[A-Za-z0-9_]{4,32}/g,' ');
+ const out=[];
+ const labeled=/(?:client'?s?\s*age|customer'?s?\s*age|age)\s*[:：=]?\s*(\d{1,3})/ig;
+ let m;
+ while((m=labeled.exec(text))) { const n=Number(m[1]); if(n>=18&&n<=110) out.push(String(n)); }
+ if(!out.length) {
+  for(const line of text.split(/[\r\n]+/)) {
+   const v=line.trim().match(/^(?:age\s*[:：]?\s*)?(\d{2,3})$/i);
+   if(v) { const n=Number(v[1]); if(n>=18&&n<=110) out.push(String(n)); }
+  }
  }
  return [...new Set(out)].sort();
 }
+
 function extractAddresses(s='') {
  const text=String(s||'');
  const labels=/(?:current\s*city(?:\s*of\s*residence\/country)?|city|country|address|location|居住城市|地址|国家)\s*[:：=]\s*/ig;
@@ -154,8 +154,23 @@ function extractAddresses(s='') {
   let v=(stop>=0?tail.slice(0,stop):tail.split(/[\r\n;；|]/,1)[0]).trim().replace(/\s+/g,' ').toLowerCase();
   if(v) out.push(v.slice(0,100));
  }
+ // Compact legacy format: name / age / location on separate lines.
+ if(!out.length && extractAges(text).length) {
+  const lines=text.split(/[\r\n]+/).map(x=>x.trim()).filter(Boolean)
+   .filter(x=>!/@[A-Za-z0-9_]{4,32}/.test(x))
+   .filter(x=>!/(?:\+?\d[\d\s().-]{6,}\d)/.test(x))
+   .filter(x=>!/^(?:age\s*[:：]?\s*)?\d{2,3}$/i.test(x))
+   .filter(x=>!/^https?:\/\//i.test(x));
+  const ageLine=text.split(/[\r\n]+/).findIndex(x=>/^(?:age\s*[:：]?\s*)?\d{2,3}$/i.test(x.trim()));
+  if(ageLine>=0) {
+   const candidate=lines[0];
+   const last=lines[lines.length-1];
+   if(last && last!==candidate && last.length<=80) out.push(last.toLowerCase());
+  }
+ }
  return [...new Set(out)].sort();
 }
+
 function extractUsernames(s='') {
  const found = String(s).match(/@[A-Za-z0-9_]{4,32}/g) || [];
  return [...new Set(found.map(v => v.slice(1).toLowerCase()))].sort();
@@ -164,7 +179,7 @@ function hashText(s='') {
  const n=normalizeText(s);
  return n.length >= 30 ? crypto.createHash('sha256').update(n).digest('hex') : '';
 }
-function makeRecord({chatId,chatTitle,messageId,userId,userName,date,text,imageKey='',source='live'}) {
+function makeRecord({chatId,chatTitle,messageId,userId,userName,date,text,imageKey='',source='live',submissionKey=''}) {
  return {
   chat_id:String(chatId), chat_title:chatTitle||'', message_id:String(messageId||''),
   user_id:String(userId||''), user_name:userName||'Unknown',
@@ -172,7 +187,7 @@ function makeRecord({chatId,chatTitle,messageId,userId,userName,date,text,imageK
   phone_keys:JSON.stringify(extractPhones(text)), whatsapp_keys:JSON.stringify(extractWhatsAppPhones(text)),
   nickname_keys:JSON.stringify(extractNicknames(text)), username_keys:JSON.stringify(extractUsernames(text)),
   age_keys:JSON.stringify(extractAges(text)), address_keys:JSON.stringify(extractAddresses(text)),
-  text_key:hashText(text), image_key:imageKey||'', source, imported_at:Math.floor(Date.now()/1000)
+  text_key:hashText(text), image_key:imageKey||'', source, imported_at:Math.floor(Date.now()/1000), submission_key:submissionKey||String(messageId||'')
  };
 }
 function overlapJson(a,b) {
@@ -211,89 +226,70 @@ function fmtDate(ts) {
 }
 function createReview(first, dup, types) {
  const result=insertReview.run(first.id,dup.id,types.join(' + '),Math.floor(Date.now()/1000));
- if (!result.changes) return false;
- const reviewId=Number(result.lastInsertRowid);
- const firstLink=messageLink(first), dupLink=messageLink(dup);
- const phones=[...new Set([...JSON.parse(first.phone_keys||'[]'),...JSON.parse(dup.phone_keys||'[]')])];
- const nicknames=[...new Set([...JSON.parse(first.nickname_keys||'[]'),...JSON.parse(dup.nickname_keys||'[]')])];
- const whatsapps=[...new Set([...JSON.parse(first.whatsapp_keys||'[]'),...JSON.parse(dup.whatsapp_keys||'[]')])];
- const body =
-`⚠️ <b>检测到重复客户</b> ⚠️
+ return result.changes ? Number(result.lastInsertRowid) : 0;
+}
+function sendConsolidatedAdminNotice(matches, representative, reviewId) {
+ if(!matches.length||!reviewId) return;
+ const phones=JSON.parse(representative.phone_keys||'[]');
+ const names=JSON.parse(representative.nickname_keys||'[]');
+ const ages=JSON.parse(representative.age_keys||'[]');
+ const whats=JSON.parse(representative.whatsapp_keys||'[]');
+ const types=[...new Set(matches.flatMap(x=>x.types))];
+ const rows=matches.slice(0,8).map((x,i)=>`${i+1}. 👤 ${escapeHtml(x.first.user_name)}\\n📅 ${fmtDate(x.first.message_date)}\\n🏷️ ${escapeHtml(x.first.chat_title)}`).join('\\n\\n');
+ const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
 <b>匹配项目：</b>${escapeHtml(types.join('、'))}
 
 <b>客户资料：</b>
 📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
-👤 客户昵称：${escapeHtml(nicknames.join('、')||'未识别')}
-📱 WhatsApp：<code>${escapeHtml(whatsapps.join('、')||'未识别')}</code>
+👤 客户昵称：${escapeHtml(names.join('、')||'未识别')}
+🎂 年龄：${escapeHtml(ages.join('、')||'未识别')}
+📱 WhatsApp：<code>${escapeHtml(whats.join('、')||'未识别')}</code>
 
-<b>首次提交：</b>
-👤 提交人：${escapeHtml(first.user_name)}
-📅 日期：${fmtDate(first.message_date)}
-🏷️ 群组：${escapeHtml(first.chat_title)}
-${firstLink ? `🔗 <a href="${firstLink}">查看首次提交</a>` : ''}
+<b>历史重复记录（${matches.length} 条）：</b>
+${rows}
 
-<b>本次重复提交：</b>
-👤 提交人：${escapeHtml(dup.user_name)}
-📅 日期：${fmtDate(dup.message_date)}
-🏷️ 群组：${escapeHtml(dup.chat_title)}
-${dupLink ? `🔗 <a href="${dupLink}">查看本次提交</a>` : ''}
-
-<b>审核状态：</b>等待管理员确认
-ℹ️ 未经管理员确认，不会删除任何消息。`;
+<b>本次提交：</b>
+👤 提交人：${escapeHtml(representative.user_name)}
+📅 日期：${fmtDate(representative.message_date)}
+🏷️ 群组：${escapeHtml(representative.chat_title)}`;
  const keyboard=Markup.inlineKeyboard([
   [Markup.button.callback('✅ 确认重复','review:dup:'+reviewId),Markup.button.callback('❌ 不是重复','review:no:'+reviewId)],
-  [Markup.button.callback('🗑️ 确认并删除重复消息','review:del:'+reviewId)]
+  [Markup.button.callback('🗑️ 确认并删除本次全部消息','review:del:'+reviewId)]
  ]);
- for (const admin of ADMIN_IDS) {
-  bot.telegram.sendMessage(admin,body,{parse_mode:'HTML',...keyboard})
-   .catch(e=>console.error('管理员私聊通知失败',String(admin),e.message));
- }
- return true;
+ for(const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,text,{parse_mode:'HTML',...keyboard})
+  .catch(e=>console.error('管理员私聊通知失败',String(admin),e.message));
 }
+function sendGroupDuplicateAlert(matches, representative) {
+ if(!matches.length) return;
+ const chat=String(representative.chat_id||'');
+ if(!GROUP_IDS.has(chat)) { console.error('重复客户群通知跳过：提交群不在 GROUP_IDS',chat); return; }
+ const phones=JSON.parse(representative.phone_keys||'[]');
+ const names=JSON.parse(representative.nickname_keys||'[]');
+ const ages=JSON.parse(representative.age_keys||'[]');
+ const whats=JSON.parse(representative.whatsapp_keys||'[]');
+ const types=[...new Set(matches.flatMap(x=>x.types))];
+ const history=matches.slice(0,5).map((x,i)=>`${i+1}. 👤 ${escapeHtml(x.first.user_name)}\\n📅 ${fmtDate(x.first.message_date)}\\n🏷️ ${escapeHtml(x.first.chat_title)}`).join('\\n\\n');
+ const text=`⚠️ <b>检测到重复客户</b> ⚠️
 
-function sendGroupDuplicateAlert(matches, dup) {
- if (!matches.length) return;
- const destinationGroup=String(dup.chat_id||'');
- if (!GROUP_IDS.has(destinationGroup)) {
-  console.error('重复客户群通知跳过：提交群不在 GROUP_IDS',destinationGroup);
-  return;
- }
- const phones=[...new Set(JSON.parse(dup.phone_keys||'[]'))];
- const nicknames=[...new Set(JSON.parse(dup.nickname_keys||'[]'))];
- const whatsapps=[...new Set(JSON.parse(dup.whatsapp_keys||'[]'))];
- const allTypes=[...new Set(matches.flatMap(x=>x.types))];
- const previous=matches.slice(0,5).map((item,index)=>{
-  const row=item.first, link=messageLink(row);
-  return `${index+1}. 👤 ${escapeHtml(row.user_name)}\n📅 ${fmtDate(row.message_date)}\n🏷️ ${escapeHtml(row.chat_title)}${link?`\n🔗 <a href="${link}">查看历史记录</a>`:''}`;
- }).join('\n\n');
- const dupLink=messageLink(dup);
- const groupBody =
-`⚠️ <b>检测到重复客户</b> ⚠️
-
-<b>匹配项目：</b>${escapeHtml(allTypes.join('、'))}
+<b>匹配项目：</b>${escapeHtml(types.join('、'))}
 
 <b>客户资料：</b>
 📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
-👤 客户昵称：${escapeHtml(nicknames.join('、')||'未识别')}
-📱 WhatsApp：<code>${escapeHtml(whatsapps.join('、')||'未识别')}</code>
+👤 客户昵称：${escapeHtml(names.join('、')||'未识别')}
+🎂 年龄：${escapeHtml(ages.join('、')||'未识别')}
+📱 WhatsApp：<code>${escapeHtml(whats.join('、')||'未识别')}</code>
 
 <b>历史重复记录（${matches.length} 条）：</b>
-${previous}
+${history}
 
 <b>本次提交：</b>
-👤 提交人：${escapeHtml(dup.user_name)}
-📅 日期：${fmtDate(dup.message_date)}
-🏷️ 群组：${escapeHtml(dup.chat_title)}
-${dupLink?`🔗 <a href="${dupLink}">查看本次提交</a>`:''}
-
-⚠️ <b>请管理员私聊机器人审核。</b>
-ℹ️ 本通知仅作提醒，不会自动删除消息。`;
- bot.telegram.sendMessage(destinationGroup,groupBody,{
-  parse_mode:'HTML',
-  disable_web_page_preview:true
- }).then(()=>console.log('重复客户群通知已发送',destinationGroup,'匹配历史记录数',matches.length))
-   .catch(e=>console.error('重复客户群通知发送失败',destinationGroup,e.message));
+👤 提交人：${escapeHtml(representative.user_name)}
+📅 日期：${fmtDate(representative.message_date)}
+🏷️ 群组：${escapeHtml(representative.chat_title)}`;
+ bot.telegram.sendMessage(chat,text,{parse_mode:'HTML',disable_web_page_preview:true})
+  .then(()=>console.log('重复客户群通知已发送',chat,'匹配历史记录数',matches.length))
+  .catch(e=>console.error('重复客户群通知发送失败',chat,e.message));
 }
 
 function findCandidates(record) {
@@ -324,56 +320,86 @@ function findCandidates(record) {
   (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8)
  );
 }
-function saveAndCompare(record) {
- const res=insertMessage.run(record);
- if (!res.changes) return 0;
- const current=db.prepare('SELECT * FROM messages WHERE id=?').get(Number(res.lastInsertRowid));
- // Historical archive is an index only; never emit alerts while importing old messages.
- if (record.source === 'history') return 0;
- let created=0;
- const matched=[];
- for (const candidate of findCandidates(record)) {
-  if (candidate.id===current.id) continue;
-  const types=matchTypes(candidate,current);
-  if (types.length) {
-   const wasCreated=createReview(candidate,current,types);
-   if (wasCreated) {
-    matched.push({first:candidate,types});
-    created++;
-   }
+function saveAndCompareBatch(records) {
+ const inserted=[];
+ for(const record of records) {
+  const result=insertMessage.run(record);
+  if(!result.changes) continue;
+  const current=db.prepare('SELECT * FROM messages WHERE chat_id=? AND message_id=? AND source=?')
+   .get(record.chat_id,record.message_id,record.source);
+  if(current) inserted.push(current);
+ }
+ if(!inserted.length) return 0;
+ const byHistory=new Map();
+ for(const current of inserted) {
+  for(const candidate of findCandidates(current)) {
+   if(candidate.id===current.id || candidate.source!=='history') continue;
+   const types=matchTypes(candidate,current);
+   if(!types.length) continue;
+   const key=String(candidate.id);
+   if(!byHistory.has(key)) byHistory.set(key,{first:candidate,types:new Set()});
+   for(const t of types) byHistory.get(key).types.add(t);
   }
  }
- // Exactly one group alert for each newly submitted message, regardless of match count.
- if (matched.length) sendGroupDuplicateAlert(matched,current);
- return created;
-}
-
-bot.on('message', async (ctx,next)=>{
- const chatId=String(ctx.chat.id);
- if (!GROUP_IDS.has(chatId)) return next();
- const historyCount=db.prepare("SELECT count(*) n FROM messages WHERE source='history'").get().n;
- if (!historyCount) {
-  console.error('BLOCKED: no historical records indexed; import the Telegram history ZIP first.');
-  await ctx.reply('⚠️ 历史记录尚未同步完成，本条资料暂不进行重复检测。请管理员先导入历史记录 ZIP。').catch(()=>{});
-  return next();
+ const representative=inserted[0];
+ const matches=[];
+ let reviewId=0;
+ for(const item of byHistory.values()) {
+  const types=[...item.types];
+  const id=createReview(item.first,representative,types);
+  if(id) { if(!reviewId) reviewId=id; matches.push({first:item.first,types}); }
  }
- const m=ctx.message, text=m.text || m.caption || '';
+ if(matches.length) {
+  sendConsolidatedAdminNotice(matches,representative,reviewId);
+  sendGroupDuplicateAlert(matches,representative);
+ }
+ return matches.length;
+}
+const albumBuffers=new Map();
+async function createLiveRecord(ctx,m,text,submissionKey) {
  let imageKey='';
- const imageFile = m.photo?.length
-  ? m.photo[m.photo.length-1]
-  : (m.document?.mime_type?.startsWith('image/') ? m.document : null);
- if (imageFile) {
+ const imageFile=m.photo?.length?m.photo[m.photo.length-1]:(m.document?.mime_type?.startsWith('image/')?m.document:null);
+ if(imageFile) {
   try {
    const file=await ctx.telegram.getFileLink(imageFile.file_id);
-   const r=await fetch(file.href);
-   if(r.ok) imageKey=await imageHash(Buffer.from(await r.arrayBuffer()));
+   const response=await fetch(file.href);
+   if(response.ok) imageKey=await imageHash(Buffer.from(await response.arrayBuffer()));
   } catch(e) { console.error('Live image hash failed:',e.message); }
  }
  const from=m.from||{};
- const rec=makeRecord({chatId,chatTitle:ctx.chat.title,messageId:m.message_id,userId:from.id,
+ return makeRecord({chatId:ctx.chat.id,chatTitle:ctx.chat.title,messageId:m.message_id,userId:from.id,
   userName:[from.first_name,from.last_name].filter(Boolean).join(' ')||from.username||'Unknown',
-  date:m.date,text,imageKey});
- try { saveAndCompare(rec); } catch(e) { console.error('Message indexing error:',e); }
+  date:m.date,text,imageKey,source:'live',submissionKey});
+}
+async function processIncomingBatch(ctx,messages,submissionKey) {
+ const historyCount=db.prepare("SELECT count(*) n FROM messages WHERE source='history'").get().n;
+ if(!historyCount) {
+  console.error('BLOCKED: no historical records indexed; import the Telegram history ZIP first.');
+  await ctx.reply('⚠️ 历史记录尚未同步完成，本条资料暂不进行重复检测。请管理员先导入历史记录 ZIP。').catch(()=>{});
+  return;
+ }
+ const combinedText=messages.map(m=>m.caption||m.text||'').filter(Boolean).join('\\n');
+ const records=[];
+ for(const m of messages) records.push(await createLiveRecord(ctx,m,combinedText,submissionKey));
+ try { saveAndCompareBatch(records); } catch(e) { console.error('Message indexing error:',e); }
+}
+bot.on('message',async(ctx,next)=>{
+ const chatId=String(ctx.chat.id);
+ if(!GROUP_IDS.has(chatId)) return next();
+ const m=ctx.message;
+ if(m.media_group_id) {
+  const key=chatId+':'+m.media_group_id;
+  let bucket=albumBuffers.get(key);
+  if(!bucket) { bucket={ctx,messages:[],timer:null}; albumBuffers.set(key,bucket); }
+  bucket.messages.push(m);
+  if(bucket.timer) clearTimeout(bucket.timer);
+  bucket.timer=setTimeout(async()=>{
+   albumBuffers.delete(key);
+   await processIncomingBatch(bucket.ctx,bucket.messages,String(m.media_group_id));
+  },1800);
+  return next();
+ }
+ await processIncomingBatch(ctx,[m],String(m.message_id));
  return next();
 });
 
@@ -497,22 +523,34 @@ bot.action(/^review:(dup|no|del):(\d+)$/,async ctx=>{
  const review=db.prepare('SELECT * FROM reviews WHERE id=?').get(id);
  if(!review) return ctx.answerCbQuery('Review not found',{show_alert:true});
  if(review.status!=='pending') return ctx.answerCbQuery('Already reviewed',{show_alert:true});
- if(action==='dup') db.prepare("UPDATE reviews SET status='confirmed_duplicate',reviewed_by=?,reviewed_at=? WHERE id=?").run(String(ctx.from.id),Math.floor(Date.now()/1000),id);
- if(action==='no') db.prepare("UPDATE reviews SET status='not_duplicate',reviewed_by=?,reviewed_at=? WHERE id=?").run(String(ctx.from.id),Math.floor(Date.now()/1000),id);
+ const row=db.prepare('SELECT * FROM messages WHERE id=?').get(review.duplicate_message_id);
+ if(!row) return ctx.answerCbQuery('Duplicate message record missing',{show_alert:true});
+ const key=row.submission_key||row.message_id;
+ const batch=db.prepare("SELECT * FROM messages WHERE chat_id=? AND source='live' AND COALESCE(submission_key,message_id)=?")
+  .all(row.chat_id,key);
  if(action==='del') {
-  const row=db.prepare('SELECT * FROM messages WHERE id=?').get(review.duplicate_message_id);
-  if(!row) return ctx.answerCbQuery('Duplicate message record missing',{show_alert:true});
-  if(!row.chat_id || !row.message_id || row.source!=='live' || !/^\d+$/.test(row.message_id))
-   return ctx.answerCbQuery('Only live group messages can be deleted; imported history cannot be deleted by the bot.',{show_alert:true});
-  try {
-   await ctx.telegram.deleteMessage(row.chat_id,Number(row.message_id));
-   db.prepare("UPDATE reviews SET status='confirmed_deleted',reviewed_by=?,reviewed_at=? WHERE id=?").run(String(ctx.from.id),Math.floor(Date.now()/1000),id);
-  } catch(e) { return ctx.answerCbQuery('Delete failed. Check bot admin permissions.',{show_alert:true}); }
+  if(!batch.length || batch.some(x=>!x.message_id||!/^\d+$/.test(x.message_id)))
+   return ctx.answerCbQuery('无法确认本次全部消息，未执行删除。',{show_alert:true});
+  const failures=[];
+  for(const item of batch) {
+   try { await ctx.telegram.deleteMessage(item.chat_id,Number(item.message_id)); }
+   catch(e) { failures.push({message_id:item.message_id,error:e.message}); }
+  }
+  if(failures.length) {
+   console.error('Album delete incomplete',failures);
+   return ctx.answerCbQuery(`删除未全部成功：成功 ${batch.length-failures.length} 条，失败 ${failures.length} 条。`,{show_alert:true});
+  }
  }
- await ctx.answerCbQuery('Review saved');
+ const now=Math.floor(Date.now()/1000), reviewer=String(ctx.from.id);
+ const ids=batch.map(x=>x.id), placeholders=ids.map(()=>'?').join(',');
+ if(action==='dup') db.prepare("UPDATE reviews SET status='confirmed_duplicate',reviewed_by=?,reviewed_at=? WHERE id=?").run(reviewer,now,id);
+ if(action==='no') db.prepare("UPDATE reviews SET status='not_duplicate',reviewed_by=?,reviewed_at=? WHERE id=?").run(reviewer,now,id);
+ if(action==='del') db.prepare(`UPDATE reviews SET status='confirmed_deleted',reviewed_by=?,reviewed_at=? WHERE duplicate_message_id IN (${placeholders})`).run(reviewer,now,...ids);
+ await ctx.answerCbQuery('审核已保存');
  await ctx.editMessageReplyMarkup({inline_keyboard:[]}).catch(()=>{});
- await ctx.reply(action==='no'?'❌ Marked as not duplicate.':action==='del'?'🗑 Duplicate message deleted.':'✅ Duplicate confirmed.');
+ await ctx.reply(action==='no'?'❌ 已标记为非重复。':action==='del'?`🗑️ 已删除本次提交的全部 ${batch.length} 条消息。`:'✅ 已确认重复。');
 });
+
 bot.command('start',ctx=>ctx.reply('Finding Duplicate Bot is online.\n\nFor history ZIP import, open the Railway public domain in a browser and use the import page. Use /status to check indexing.'));
 bot.command('status',ctx=>{
  if(ctx.chat.type!=='private'||!ADMIN_IDS.has(String(ctx.from.id))) return;

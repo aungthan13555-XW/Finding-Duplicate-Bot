@@ -123,3 +123,12 @@ VERSION 1.2.8 - VERIFIED TARGETED REPAIR
 - Added SQLite submission_key column migration and uses media_group_id for album membership.
 - Confirm/delete action operates on all live messages in the same album. All per-match review rows for that album are updated together.
 - No new Railway environment variables. Existing DB/volume is retained.
+
+VERSION 1.2.9 - ACTUAL REPLACEMENT OF LIVE MESSAGE AND NOTIFICATION PATH
+- Replaced the previous single-message handler with Telegram media-group buffering and one batch comparison.
+- One album now produces at most one group notification and one administrator private review message.
+- Removed the two unwanted footer lines from both group and private notification templates.
+- Age is displayed as a dedicated field. Compact captions such as Name / Age / Location are parsed.
+- @username tokens are removed before phone-number extraction to avoid turning handle digits into false phone numbers.
+- Album submission_key migration lets Confirm & Delete remove every message in the same Telegram album.
+- Existing historical records remain; schema migration adds submission_key without clearing the database.
