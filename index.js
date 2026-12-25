@@ -230,24 +230,50 @@ async function imageHash(buffer) {
  for(let y=0;y<8;y++) for(let x=0;x<8;x++,bit++) if(data[y*info.width+x]>data[y*info.width+x+1]) bits|=(1n<<bit);
  return bits.toString(16).padStart(16,'0');
 }
+function normalizedTitle(value='') {
+ return String(value||'').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');
+}
+function editDistance(a,b) {
+ const prev=Array.from({length:b.length+1},(_,i)=>i);
+ for(let i=1;i<=a.length;i++) {
+  let diagonal=prev[0]; prev[0]=i;
+  for(let j=1;j<=b.length;j++) {
+   const above=prev[j];
+   prev[j]=Math.min(prev[j]+1,prev[j-1]+1,diagonal+(a[i-1]===b[j-1]?0:1));
+   diagonal=above;
+  }
+ }
+ return prev[b.length];
+}
+function isFindingPlaceTitle(value='') {
+ const n=normalizedTitle(value);
+ if(n.includes('findingplace') || n.includes('fidingplace') || n.includes('fidigplace')) return true;
+ // Telegram HTML export titles may have spaces inserted inside words by the export/parser.
+ return n.length>=9 && n.length<=16 && editDistance(n,'findingplace')<=2;
+}
+function isOldClientTitle(value='') {
+ const n=normalizedTitle(value);
+ if(n.includes('checkclientold') || n.includes('oldclient')) return true;
+ if(n.endsWith('old')) return editDistance(n.slice(0,-3),'checkclient')<=2;
+ return n.includes('checkclient') && n.includes('old');
+}
 function canonicalChatTitle(row) {
  const raw=cleanDisplayText(row.chat_title || '');
- const compact=raw.toLowerCase().replace(/[^a-z]/g,'');
- if(compact.includes('findingplace')) return 'Finding Place（资源聊天群）';
- if(compact.includes('checkclientold') || compact.includes('oldclient')) return 'Check Client（Old）（老资源查询）';
+ if(isFindingPlaceTitle(raw)) return 'Finding Place（资源聊天群）';
+ if(isOldClientTitle(raw)) return 'Check Client（Old）（老资源查询）';
  return raw;
 }
 function messageLink(row) {
  const rawId=String(row.chat_id || '');
  const messageId=String(row.message_id || '').split(':')[0];
- if(!/^\\d+$/.test(messageId)) return '';
+ if(!/^\d+$/.test(messageId)) return '';
  if(rawId.startsWith('-100')) return `https://t.me/c/${rawId.slice(4)}/${messageId}`;
- // Telegram Desktop HTML exports don't contain the group's numeric ID. Resolve
- // the two known source groups by their exported chat title so history links work.
- const title=String(row.chat_title || '').toLowerCase().replace(/[^a-z]/g,'');
+ // Imported Telegram Desktop HTML rows have synthetic chat IDs ("html:<title>").
+ // Map their normalized/exported title to the actual private supergroup ID.
+ const title=String(row.chat_title || '');
  let sourceId='';
- if(title.includes('findingplace')) sourceId='-1003785802379';
- else if(title.includes('checkclientold') || title.includes('oldclient')) sourceId='-1003685240255';
+ if(isFindingPlaceTitle(title)) sourceId='-1003785802379';
+ else if(isOldClientTitle(title)) sourceId='-1003685240255';
  return sourceId ? `https://t.me/c/${sourceId.slice(4)}/${messageId}` : '';
 }
 function fmtDate(ts) {
