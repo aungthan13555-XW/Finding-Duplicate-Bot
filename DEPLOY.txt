@@ -37,3 +37,12 @@ HISTORY-FIRST DUPLICATE CHECKING (REQUIRED WORKFLOW):
 7. After deploying this version, re-upload the historical ZIP once to rebuild the new nickname/WhatsApp identity columns. New incoming messages then check the imported history automatically.
 
 The historical ZIP is not bundled into this source package. It must be uploaded through the service import page; the bot cannot read a ZIP that remains only on a local computer.
+
+
+REPAIR NOTE (v1.2.1):
+- Fixed the final duplicate-candidate filter so nickname and WhatsApp matches are not discarded.
+- Improved extraction of client/customer names from flattened Telegram HTML form text.
+- Excludes labelled Finding/Telegram/employee IDs and age from phone-number extraction.
+- Removed the 500-candidate cap so a matching older record is not hidden behind the first 500 results.
+- Re-importing the same history ZIP now updates existing history rows with repaired identity/image keys instead of silently ignoring them.
+- After deploying v1.2.1, upload the same complete Finding Place export ZIP again once. Existing history rows are updated in place; they are not duplicated. Wait for the completion message and verify /status still reports the full history count.

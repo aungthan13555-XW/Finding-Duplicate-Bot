@@ -67,6 +67,15 @@ const bot = new Telegraf(TOKEN);
 const insertMessage = db.prepare(`INSERT OR IGNORE INTO messages
 (chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,source,imported_at)
 VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@source,@imported_at)`);
+const upsertHistoryMessage = db.prepare(`INSERT INTO messages
+(chat_id,chat_title,message_id,user_id,user_name,message_date,text,phone_keys,username_keys,text_key,image_key,nickname_keys,whatsapp_keys,source,imported_at)
+VALUES (@chat_id,@chat_title,@message_id,@user_id,@user_name,@message_date,@text,@phone_keys,@username_keys,@text_key,@image_key,@nickname_keys,@whatsapp_keys,@source,@imported_at)
+ON CONFLICT(chat_id,message_id,source) DO UPDATE SET
+ chat_title=excluded.chat_title, user_name=excluded.user_name, message_date=excluded.message_date,
+ text=excluded.text, phone_keys=excluded.phone_keys, username_keys=excluded.username_keys,
+ text_key=excluded.text_key, image_key=excluded.image_key,
+ nickname_keys=excluded.nickname_keys, whatsapp_keys=excluded.whatsapp_keys,
+ imported_at=excluded.imported_at`);
 const insertReview = db.prepare(`INSERT OR IGNORE INTO reviews
 (first_message_id,duplicate_message_id,match_types,created_at) VALUES (?,?,?,?)`);
 
@@ -78,7 +87,12 @@ function normalizeText(s='') {
   .replace(/[^\p{L}\p{N}@+]/gu,' ').replace(/\s+/g,' ').trim();
 }
 function extractPhones(s='') {
- const matches = String(s).match(/(?:\+?\d[\d\s().-]{6,}\d)/g) || [];
+ // Remove non-contact identifiers before scanning numbers, so Finding IDs, Telegram IDs,
+ // employee IDs and ages are not accidentally indexed as customer phone numbers.
+ const cleaned = String(s || '')
+  .replace(/(?:finding\s*id|telegram\s*id|employee\s*id|user\s*id|record\s*id|age)\s*[:：=]\s*[+\d][\d\s().-]*/ig, ' ')
+  .replace(/(?:add\s*date|date)\s*[:：=]\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/ig, ' ');
+ const matches = cleaned.match(/(?:\+?\d[\d\s().-]{6,}\d)/g) || [];
  return [...new Set(matches.map(v => v.replace(/\D/g,'')).filter(v => v.length >= 8 && v.length <= 15))].sort();
 }
 
@@ -95,12 +109,22 @@ function extractWhatsAppPhones(s='') {
  return [...new Set(out)].sort();
 }
 function extractNicknames(s='') {
- const out=[];
- const re=/(?:client'?s?\s*name|customer'?s?\s*name|customer\s*nickname|nickname|nick\s*name|name|客户姓名|客户昵称|姓名|昵称)\s*[:：= -]\s*([^\n,，;；|]{2,60})/ig;
+ const text = String(s || '').replace(/\u00a0/g, ' ');
+ const labels = /(?:client'?s?\s*name|customer'?s?\s*name|customer\s*nickname|nickname|nick\s*name|客户姓名|客户昵称|姓名|昵称)\s*[:：=]\s*/ig;
+ // Telegram exports often flatten every form field onto one line. Stop a name at
+ // the next known field label rather than consuming the rest of the entire form.
+ const nextField = /\s+(?=(?:add\s*date|add\s*\(\s*ig|contact\s*(?:number|no\.?)|phone\s*(?:number|no\.?)?|whatsapp|wa\s*(?:number|no\.?)?|add\s*customer\s*method|client'?s?\s*(?:age|gender|occupation|username|name)|customer'?s?\s*(?:age|gender|occupation|username|name)|current\s*city|clients?\s*hobbies|marital\s*status|model\s*name|finding\s*(?:id|account|username)|chatter\s*username|total\s*finding\s*user)\s*[:：=])/ig;
+ const out = [];
  let m;
- while((m=re.exec(String(s||'')))) {
-  const v=m[1].trim().replace(/^[@#]/,'').toLowerCase();
-  if(v && !/^not\s*(found|available)$/i.test(v)) out.push(v);
+ while ((m = labels.exec(text))) {
+  const rest = text.slice(labels.lastIndex);
+  nextField.lastIndex = 0;
+  const stop = nextField.exec(rest);
+  let value = (stop ? rest.slice(0, stop.index) : rest.split(/[\r\n,，;；|]/, 1)[0])
+   .replace(/^[\s:：=—-]+|[\s:：=—-]+$/g, '')
+   .trim();
+  value = value.replace(/\s+/g, ' ').slice(0, 60).toLowerCase();
+  if (value && !/^not\s*(found|available)$/i.test(value)) out.push(value);
  }
  return [...new Set(out)].sort();
 }
@@ -202,7 +226,7 @@ function findCandidates(record) {
  for(const v of JSON.parse(record.whatsapp_keys||'[]')) { clauses.push('whatsapp_keys LIKE ?'); args.push('%'+JSON.stringify(v).slice(1,-1)+'%'); }
  if(record.text_key) { clauses.push('text_key=?'); args.push(record.text_key); }
  let candidates=clauses.length
-  ? db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' LIMIT 500').all(...args)
+  ? db.prepare('SELECT * FROM messages WHERE '+clauses.join(' OR ')+' ').all(...args)
   : [];
  // A perceptual hash can differ in any bit position, so prefix-bucketing can miss valid matches.
  // Scan stored image hashes separately; the expected historical index is modest enough for this.
@@ -211,10 +235,14 @@ function findCandidates(record) {
   const seen=new Set(candidates.map(r=>r.id));
   for(const row of imageRows) if(!seen.has(row.id) && imageDistance(row.image_key,record.image_key)<=8) candidates.push(row);
  }
- return candidates.filter(r => overlapJson(r.phone_keys,record.phone_keys) ||
+ return candidates.filter(r =>
+  overlapJson(r.phone_keys,record.phone_keys) ||
+  overlapJson(r.whatsapp_keys,record.whatsapp_keys) ||
+  overlapJson(r.nickname_keys,record.nickname_keys) ||
   overlapJson(r.username_keys,record.username_keys) ||
   (record.text_key && r.text_key===record.text_key) ||
-  (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8));
+  (record.image_key && r.image_key && imageDistance(r.image_key,record.image_key)<=8)
+ );
 }
 function saveAndCompare(record) {
  const res=insertMessage.run(record);
@@ -242,9 +270,12 @@ bot.on('message', async (ctx,next)=>{
  }
  const m=ctx.message, text=m.text || m.caption || '';
  let imageKey='';
- if (m.photo?.length) {
+ const imageFile = m.photo?.length
+  ? m.photo[m.photo.length-1]
+  : (m.document?.mime_type?.startsWith('image/') ? m.document : null);
+ if (imageFile) {
   try {
-   const file=await ctx.telegram.getFileLink(m.photo[m.photo.length-1].file_id);
+   const file=await ctx.telegram.getFileLink(imageFile.file_id);
    const r=await fetch(file.href);
    if(r.ok) imageKey=await imageHash(Buffer.from(await r.arrayBuffer()));
   } catch(e) { console.error('Live image hash failed:',e.message); }
@@ -256,6 +287,11 @@ bot.on('message', async (ctx,next)=>{
  try { saveAndCompare(rec); } catch(e) { console.error('Message indexing error:',e); }
  return next();
 });
+
+function upsertHistoryRecord(record) {
+ upsertHistoryMessage.run(record);
+ return 0;
+}
 
 // Telegram Desktop HTML export parser
 function htmlText($, node) {
@@ -320,10 +356,10 @@ async function importHtmlExport(zipPath, filename, progress) {
     const chatKey='html:'+title;
     const base=makeRecord({chatId:chatKey,chatTitle:title,messageId:id,userId:'',userName:previousSender,date:ts,
       text,imageKey:uniqueKeys[0]||'',source:'history'});
-    const created=saveAndCompare(base); imported++; duplicateCount+=created;
+    const created=upsertHistoryRecord(base); imported++; duplicateCount+=created;
     for(let k=1;k<uniqueKeys.length;k++) {
      const extra={...base,message_id:`${id}:img${k}`,image_key:uniqueKeys[k]};
-     duplicateCount+=saveAndCompare(extra);
+     duplicateCount+=upsertHistoryRecord(extra);
     }
     if(!text && !uniqueKeys.length) skipped++;
    }
