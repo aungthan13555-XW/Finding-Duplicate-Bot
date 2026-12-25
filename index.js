@@ -230,9 +230,25 @@ async function imageHash(buffer) {
  for(let y=0;y<8;y++) for(let x=0;x<8;x++,bit++) if(data[y*info.width+x]>data[y*info.width+x+1]) bits|=(1n<<bit);
  return bits.toString(16).padStart(16,'0');
 }
+function canonicalChatTitle(row) {
+ const raw=cleanDisplayText(row.chat_title || '');
+ const compact=raw.toLowerCase().replace(/[^a-z]/g,'');
+ if(compact.includes('findingplace')) return 'Finding Place（资源聊天群）';
+ if(compact.includes('checkclientold') || compact.includes('oldclient')) return 'Check Client（Old）（老资源查询）';
+ return raw;
+}
 function messageLink(row) {
- const id=String(row.chat_id);
- return id.startsWith('-100') ? `https://t.me/c/${id.slice(4)}/${row.message_id}` : '';
+ const rawId=String(row.chat_id || '');
+ const messageId=String(row.message_id || '').split(':')[0];
+ if(!/^\\d+$/.test(messageId)) return '';
+ if(rawId.startsWith('-100')) return `https://t.me/c/${rawId.slice(4)}/${messageId}`;
+ // Telegram Desktop HTML exports don't contain the group's numeric ID. Resolve
+ // the two known source groups by their exported chat title so history links work.
+ const title=String(row.chat_title || '').toLowerCase().replace(/[^a-z]/g,'');
+ let sourceId='';
+ if(title.includes('findingplace')) sourceId='-1003785802379';
+ else if(title.includes('checkclientold') || title.includes('oldclient')) sourceId='-1003685240255';
+ return sourceId ? `https://t.me/c/${sourceId.slice(4)}/${messageId}` : '';
 }
 function fmtDate(ts) {
  return new Intl.DateTimeFormat('en-CA',{timeZone:TIMEZONE,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ts*1000));
@@ -253,13 +269,11 @@ function sendConsolidatedAdminNotice(matches, representative, reviewId) {
  const rows=matches.slice(0,8).map((x,i)=>{
   const historyUrl=messageLink(x.first);
   const historyLink=historyUrl ? `\n🔗 <a href="${historyUrl}">查看历史记录</a>` : '';
-  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}${historyLink}`;
+  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(canonicalChatTitle(x.first))}${historyLink}`;
  }).join('\n\n');
  const currentUrl=messageLink(representative);
  const currentLink=currentUrl ? `\n🔗 <a href="${currentUrl}">查看本次提交</a>` : '';
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
-
-<b>匹配项目：</b>${escapeHtml(types.join('、'))}
 
 <b>客户资料：</b>
 📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
@@ -273,7 +287,7 @@ ${rows}
 <b>本次提交：</b>
 👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}${currentLink}`;
+🏷️ 群组：${escapeHtml(canonicalChatTitle(representative))}${currentLink}`;
  const keyboard=Markup.inlineKeyboard([
   [Markup.button.callback('✅ 确认重复','review:dup:'+reviewId),Markup.button.callback('❌ 不是重复','review:no:'+reviewId)],
   [Markup.button.callback('🗑️ 确认并删除本次全部消息','review:del:'+reviewId)]
@@ -293,13 +307,11 @@ function sendGroupDuplicateAlert(matches, representative) {
  const history=matches.slice(0,5).map((x,i)=>{
   const historyUrl=messageLink(x.first);
   const historyLink=historyUrl ? `\n🔗 <a href="${historyUrl}">查看历史记录</a>` : '';
-  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(cleanDisplayText(x.first.chat_title))}${historyLink}`;
+  return `${i+1}. 👤 ${historySenderLink(x.first)}\n📅 ${fmtDate(x.first.message_date)}\n🏷️ ${escapeHtml(canonicalChatTitle(x.first))}${historyLink}`;
  }).join('\n\n');
  const currentUrl=messageLink(representative);
  const currentLink=currentUrl ? `\n🔗 <a href="${currentUrl}">查看本次提交</a>` : '';
  const text=`⚠️ <b>检测到重复客户</b> ⚠️
-
-<b>匹配项目：</b>${escapeHtml(types.join('、'))}
 
 <b>客户资料：</b>
 📞 手机号码：<code>${escapeHtml(phones.join('、')||'未识别')}</code>
@@ -313,7 +325,7 @@ ${history}
 <b>本次提交：</b>
 👤 提交人：${escapeHtml(cleanDisplayText(representative.user_name))}
 📅 日期：${fmtDate(representative.message_date)}
-🏷️ 群组：${escapeHtml(cleanDisplayText(representative.chat_title))}${currentLink}`;
+🏷️ 群组：${escapeHtml(canonicalChatTitle(representative))}${currentLink}`;
  bot.telegram.sendMessage(chat,text,{parse_mode:'HTML',disable_web_page_preview:true})
   .then(()=>console.log('重复客户群通知已发送',chat,'匹配历史记录数',matches.length))
   .catch(e=>console.error('重复客户群通知发送失败',chat,e.message));
