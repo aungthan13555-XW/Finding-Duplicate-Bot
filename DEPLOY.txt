@@ -113,3 +113,13 @@ VERSION 1.2.7 - REQUESTED TARGETED CHANGES ONLY
 - Added messages.submission_key migration. All live photo messages in one Telegram media_group_id share the key.
 - Confirm & Delete now deletes every Telegram message belonging to that submitted album and updates all related pending reviews. If any deletion fails, the bot reports partial failure and does not claim success.
 - Existing history rows, database, and other workflows are retained. No new Railway environment variable.
+
+
+VERSION 1.2.8 - VERIFIED TARGETED REPAIR
+- Replaced the live message handler with Telegram media-group buffering (2.5 seconds) and batch processing.
+- All album photos are indexed; matching history results are consolidated into one group notice and one admin private notice per album.
+- Age extraction now recognizes a standalone age line such as "57" after a Telegram @username; username digits are excluded from phone extraction.
+- Removed the two unwanted footer lines from group duplicate notifications.
+- Added SQLite submission_key column migration and uses media_group_id for album membership.
+- Confirm/delete action operates on all live messages in the same album. All per-match review rows for that album are updated together.
+- No new Railway environment variables. Existing DB/volume is retained.
