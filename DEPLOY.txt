@@ -68,3 +68,12 @@ OLD CLIENT GROUP SUPPORT (v1.2.2):
 - Added extraction and matching for customer age and address. Age + Address are only a combined match to reduce false positives; age or address alone does not trigger duplicate alerts.
 - Compact Old Client captions with a phone followed by a name and age are also supported as a heuristic. Please verify with real sample messages before relying on this format.
 - Existing database tables are migrated in place; do not delete the Railway Volume or SQLite database.
+
+
+GROUP DUPLICATE ALERTS (v1.2.3):
+- When a duplicate is found, the bot continues sending interactive review cards privately to ADMIN_IDS.
+- It also sends an informational duplicate alert to the same monitored group where the new/duplicate submission was posted (the dup.chat_id).
+- The group alert includes match type, customer phone/nickname/WhatsApp, first/new submission dates, and links where Telegram message links are available.
+- Group alerts do not include review/delete buttons. Confirm/Not Duplicate/Delete controls remain in authorized administrators' private bot chats.
+- No additional Railway variable is required. Keep GROUP_IDS containing both Finding Place and Old Client chat IDs.
+- The bot must be a member of the destination group and have permission to send messages there.
