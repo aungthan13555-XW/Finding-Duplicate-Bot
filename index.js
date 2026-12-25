@@ -275,8 +275,10 @@ function messageLink(row) {
  // Map their normalized/exported title to the actual private supergroup ID.
  const title=String(row.chat_title || '');
  let sourceId='';
- if(isFindingPlaceTitle(title)) sourceId='-1003785802379';
- else if(isOldClientTitle(title)) sourceId='-1003685240255';
+ // Verified from the Telegram group profile screenshots:
+ // Finding Place = 3685240255; Check Client (Old) = 3785802379.
+ if(isFindingPlaceTitle(title)) sourceId='-1003685240255';
+ else if(isOldClientTitle(title)) sourceId='-1003785802379';
  return sourceId ? `https://t.me/c/${sourceId.slice(4)}/${messageId}` : '';
 }
 function fmtDate(ts) {
