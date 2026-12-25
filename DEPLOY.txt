@@ -77,3 +77,12 @@ GROUP DUPLICATE ALERTS (v1.2.3):
 - Group alerts do not include review/delete buttons. Confirm/Not Duplicate/Delete controls remain in authorized administrators' private bot chats.
 - No additional Railway variable is required. Keep GROUP_IDS containing both Finding Place and Old Client chat IDs.
 - The bot must be a member of the destination group and have permission to send messages there.
+
+
+GROUP ALERT FIX (v1.2.4):
+- Fixed createReview(): the previous package only sent private admin review cards; it did not actually send a group alert.
+- New behavior sends an informational duplicate alert to dup.chat_id, i.e. the same monitored group where the duplicate submission arrived.
+- Interactive Confirm Duplicate / Not Duplicate / Confirm & Delete buttons remain in administrators' private chats.
+- Group alert sends only if dup.chat_id is present in GROUP_IDS. Verify GROUP_IDS includes both monitored group IDs exactly as numeric chat IDs.
+- Bot must be able to send messages in the source group. Successful sends and failures are now logged explicitly.
+- No new Railway variable. Preserve existing database and mounted Volume.

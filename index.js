@@ -248,7 +248,42 @@ No message will be deleted unless an administrator confirms and chooses deletion
   [Markup.button.callback('✅ Confirm Duplicate','review:dup:'+reviewId),Markup.button.callback('❌ Not Duplicate','review:no:'+reviewId)],
   [Markup.button.callback('🗑 Confirm & Delete Duplicate','review:del:'+reviewId)]
  ]);
- for (const admin of ADMIN_IDS) bot.telegram.sendMessage(admin,body,{parse_mode:'HTML',...keyboard}).catch(e=>console.error('Admin notification failed',e.message));
+ // Private admin review cards retain the existing interactive buttons.
+ for (const admin of ADMIN_IDS) {
+  bot.telegram.sendMessage(admin,body,{parse_mode:'HTML',...keyboard})
+   .catch(e=>console.error('Admin notification failed',String(admin),e.message));
+ }
+
+ // Public informational alert goes to the group where the duplicate was posted.
+ // Review buttons stay private to administrators.
+ const destinationGroup = String(dup.chat_id || '');
+ if (GROUP_IDS.has(destinationGroup)) {
+  const groupBody =
+   `⚠️ <b>DUPLICATE CUSTOMER DETECTED</b> ⚠️\\n\\n` +
+   `<b>Match Type:</b> ${escapeHtml(types.join(' + '))}\\n` +
+   `<b>Customer Information:</b>\\n` +
+   `📞 Phone: <code>${escapeHtml(phones.join(', ') || 'Not found')}</code>\\n` +
+   `👤 Nickname: ${escapeHtml(nicknames.join(', ') || 'Not found')}\\n` +
+   `📱 WhatsApp: <code>${escapeHtml(whatsapps.join(', ') || 'Not found')}</code>\\n\\n` +
+   `<b>First Submission:</b>\\n` +
+   `👤 ${escapeHtml(first.user_name)}\\n` +
+   `📅 ${fmtDate(first.message_date)}\\n` +
+   `🏷️ ${escapeHtml(first.chat_title)}\\n` +
+   `${firstLink ? `🔗 <a href="${firstLink}">View first message</a>\\n` : ''}` +
+   `\\n<b>New Submission:</b>\\n` +
+   `👤 ${escapeHtml(dup.user_name)}\\n` +
+   `📅 ${fmtDate(dup.message_date)}\\n` +
+   `🏷️ ${escapeHtml(dup.chat_title)}\\n` +
+   `${dupLink ? `🔗 <a href="${dupLink}">View duplicate message</a>\\n` : ''}` +
+   `\\n<b>Admin review required.</b> No message has been deleted.`;
+  bot.telegram.sendMessage(destinationGroup,groupBody,{
+   parse_mode:'HTML',
+   disable_web_page_preview:true
+  }).then(()=>console.log('Duplicate group notification sent',destinationGroup,'review',reviewId))
+   .catch(e=>console.error('Duplicate group notification failed',destinationGroup,e.message));
+ } else {
+  console.error('Duplicate group notification skipped: source chat is not in GROUP_IDS',destinationGroup);
+ }
 }
 function findCandidates(record) {
  const clauses=[], args=[];
