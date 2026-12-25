@@ -265,8 +265,11 @@ function canonicalChatTitle(row) {
 }
 function messageLink(row) {
  const rawId=String(row.chat_id || '');
- const messageId=String(row.message_id || '').split(':')[0];
- if(!/^\d+$/.test(messageId)) return '';
+ const rawMessageId=String(row.message_id || '').split(':')[0];
+ // Accept IDs already stored by earlier imports as "message123"/"message-123".
+ const messageMatch=rawMessageId.match(/^message-?(\d+)$/i) || rawMessageId.match(/^(\d+)$/);
+ const messageId=messageMatch ? messageMatch[1] : '';
+ if(!messageId) return '';
  if(rawId.startsWith('-100')) return `https://t.me/c/${rawId.slice(4)}/${messageId}`;
  // Imported Telegram Desktop HTML rows have synthetic chat IDs ("html:<title>").
  // Map their normalized/exported title to the actual private supergroup ID.
@@ -507,7 +510,10 @@ async function importHtmlExport(zipPath, filename, progress) {
    const messages=$('.history .message.default');
    for(let i=0;i<messages.length;i++) {
     const node=messages[i], el=$(node);
-    const id=(el.attr('id')||'').replace(/^message-/,'');
+    const rawMessageId=String(el.attr('id')||'');
+    // Telegram Desktop exports commonly use both "message123" and "message-123".
+    const idMatch=rawMessageId.match(/^message-?(\\d+)(?:$|[-_])/i) || rawMessageId.match(/(\\d+)/);
+    const id=idMatch ? idMatch[1] : '';
     const dateTitle=el.find('.date[title]').first().attr('title')||'';
     const dm=dateTitle.match(/(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})/);
     const ts=dm ? Math.floor(Date.parse(dm[1].replace(/^(\d{2})\.(\d{2})\.(\d{4})/,'$2/$1/$3')+' UTC')/1000) : 0;
