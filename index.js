@@ -512,7 +512,7 @@ async function importHtmlExport(zipPath, filename, progress) {
     const node=messages[i], el=$(node);
     const rawMessageId=String(el.attr('id')||'');
     // Telegram Desktop exports commonly use both "message123" and "message-123".
-    const idMatch=rawMessageId.match(/^message-?(\\d+)(?:$|[-_])/i) || rawMessageId.match(/(\\d+)/);
+    const idMatch=rawMessageId.match(/^message-?(\d+)(?:$|[-_])/i) || rawMessageId.match(/(\d+)/);
     const id=idMatch ? idMatch[1] : '';
     const dateTitle=el.find('.date[title]').first().attr('title')||'';
     const dm=dateTitle.match(/(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})/);
